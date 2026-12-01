@@ -25,7 +25,8 @@ a durable outbox, and returns a signed effect receipt.
 - fail-closed `ALLOW` / `DENY` / `HOLD` decision algebra
 - canonical action, authorization, snapshot, evidence and transport models
 - Ed25519-signed portable proof bundles with offline verification
-- signed single-use execution permits, revocation and a transactional SQLite outbox
+- signed single-use execution permits and a transactional SQLite outbox, with
+  revocation and recovery boundaries described under Known Limitations
 - OpenAI Responses, MCP, LangGraph, Pydantic AI profile and generic adapters
 - invariant, aggregate, perturbation, metamorphic, barrier, stability and trajectory math
 - synthetic banking and deployment/change-control verification packs
@@ -47,22 +48,22 @@ Agent proposal
 
 ## Install
 
+Install the source version described here from a full commit SHA.
+
 ```bash
-pip install veridian-ai
+pip install "veridian-ai @ git+https://github.com/AV-CSE31/veridian@<commit-sha>"
 ```
 
 The base install requires `cryptography`, `filelock`, and `jsonschema`.
 `cryptography` supplies exact-byte Ed25519 signing and verification; Veridian has
 no embedded fallback signing key.
 
-Optional extras:
+Optional extras include `llm` for LiteLLM, `http` for HTTP verification, `pdf`
+for PDF quote matching, `pydantic` for model validation, and `all` for the full
+set. Add the desired extras to the source install.
 
 ```bash
-pip install "veridian-ai[llm]"       # LiteLLM provider support
-pip install "veridian-ai[http]"      # HTTP verifier support
-pip install "veridian-ai[pdf]"       # PDF quote matching support
-pip install "veridian-ai[pydantic]"  # Pydantic model validation
-pip install "veridian-ai[all]"       # All runtime extras
+pip install "veridian-ai[http,pydantic] @ git+https://github.com/AV-CSE31/veridian@<commit-sha>"
 ```
 
 ## Release Status
@@ -304,7 +305,9 @@ when history integrity matters.
 
 Every result includes stable status/reason codes, operands, a derivation,
 margin/bound, assumptions, evidence references and an available counterexample.
-Binary floating point is rejected in exact monetary paths. Sampled perturbations
+Binary floating point is rejected in exact monetary paths. Exact arithmetic raises
+`MathInputError` if a result would be inexact at 50 significant digits. L2 square
+roots use 50-digit, half-even rounding. Sampled perturbations
 and finite disturbances never become claims over an unexamined continuous or
 universal domain.
 
@@ -359,7 +362,17 @@ non-zero-residual-risk statement. See
 - `quote_match`: match quoted evidence, with PDF behind the `pdf` extra
 - `composite`: require multiple checks
 - `any_of`: pass when at least one check passes
-- `repo_guard`: block unexpected coding-agent diffs and obvious secret patterns
+- `repo_guard`: check working-tree changes for unexpected paths and common secret patterns
+
+## Known Limitations
+
+| ID | Area | Current boundary |
+| --- | --- | --- |
+| D1 | Proof and permit | Offline proof verification and permit issuance bind the snapshot digest differently. |
+| D2 | Recovery | Receipt recovery still depends on the original permit remaining fresh. |
+| D3, D5 | Freshness | Execution depends on the caller supplying trustworthy time, state, and policy values. |
+| D4 | Revocation | Revocation applies only to permits registered with the store before redemption. |
+| D7 | Repository guard | The verifier has limited coverage of repository changes and file contents. |
 
 ## Current Boundaries
 
