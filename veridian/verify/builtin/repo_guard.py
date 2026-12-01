@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,12 +45,17 @@ DEFAULT_IGNORED_PATHS: tuple[str, ...] = (
     "*.pyc",
 )
 
+_GIT_FILE_TYPES = {"100644": "file", "100755": "file", "120000": "symlink"}
+_GIT_OBJECT_ID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
 
 @dataclass(frozen=True)
 class _Change:
     path: str
     layer: str
     deleted: bool = False
+    mode: str | None = None
+    object_id: str | None = None
 
 
 class RepoGuardVerifier(BaseVerifier):
@@ -105,6 +111,7 @@ class RepoGuardVerifier(BaseVerifier):
             "changed_files": changed,
             "base_commit": base,
             "head_commit": head,
+            "checked_layers": ["commit", "index", "worktree"] if head else ["index", "worktree"],
         }
         if self.require_changes and not changed:
             return VerificationResult(
@@ -134,7 +141,7 @@ class RepoGuardVerifier(BaseVerifier):
             )
 
         try:
-            entries, secret_hits = self._scan_changes(changes, head)
+            entries, secret_hits = self._scan_changes(changes)
         except (OSError, UnicodeError, subprocess.TimeoutExpired, VeridianConfigError) as exc:
             return VerificationResult(
                 passed=False, error=f"Repo guard failed: {exc}", evidence=base_evidence
@@ -186,12 +193,21 @@ class RepoGuardVerifier(BaseVerifier):
         if self._git("rev-parse", "--show-prefix").strip():
             raise VeridianConfigError("repo_root must be the repository worktree root")
         head = self._resolve_commit("HEAD", missing_ok=True)
-        if self.base_ref is not None:
-            base = self._resolve_commit(self.base_ref)
-            if head is None:
+        if head is None:
+            self._git("symbolic-ref", "--quiet", "HEAD")
+            if self._git("rev-parse", "--verify", "--quiet", "HEAD", missing_ok=True):
+                raise VeridianConfigError("HEAD does not resolve to a commit")
+            if self.base_ref is not None:
                 raise VeridianConfigError("base_ref requires a checked-out commit")
+            base = None
         else:
-            base = self._resolve_commit("refs/remotes/origin/main", missing_ok=True) or head
+            ref = "refs/remotes/origin/main" if self.base_ref is None else self.base_ref
+            base = self._resolve_commit(ref, missing_ok=True)
+            if base is None:
+                raise VeridianConfigError(
+                    "a trusted base commit is required for existing history. "
+                    "Set base_ref or make origin/main available."
+                )
         entries: list[_Change] = []
         if base is not None and head is not None and base != head:
             entries.extend(self._diff("commit", base, head))
@@ -208,7 +224,8 @@ class RepoGuardVerifier(BaseVerifier):
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "-z",
             *refs,
             "--",
@@ -217,10 +234,24 @@ class RepoGuardVerifier(BaseVerifier):
         if len(fields) % 2:
             raise VeridianConfigError("Git returned an incomplete change record")
         entries = []
-        for status, path in zip(fields[::2], fields[1::2], strict=True):
+        for header, path in zip(fields[::2], fields[1::2], strict=True):
+            metadata = header.split()
+            if len(metadata) != 5 or not metadata[0].startswith(b":"):
+                raise VeridianConfigError("Git returned invalid change metadata")
+            _, mode, _, object_id, status = metadata
             if status not in {b"A", b"D", b"M", b"T"}:
                 raise VeridianConfigError("Git returned an unmerged or unsupported change")
-            entries.append(_Change(self._path(path), layer, deleted=status == b"D"))
+            relative = self._path(path)
+            if layer == "worktree" or status == b"D":
+                entries.append(_Change(relative, layer, deleted=status == b"D"))
+                continue
+            if not _GIT_OBJECT_ID.fullmatch(object_id):
+                raise VeridianConfigError("Git returned an invalid blob object ID")
+            entries.append(
+                _Change(
+                    relative, layer, mode=mode.decode("ascii"), object_id=object_id.decode("ascii")
+                )
+            )
         return entries
 
     @staticmethod
@@ -251,12 +282,12 @@ class RepoGuardVerifier(BaseVerifier):
         return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
     def _scan_changes(
-        self, changes: list[_Change], head: str | None
+        self, changes: list[_Change]
     ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         entries: list[dict[str, str]] = []
         hits: list[dict[str, str]] = []
         for change in sorted(set(changes), key=lambda item: (item.path, item.layer, item.deleted)):
-            data = b"" if change.deleted else self._content(change, head)
+            kind, mode, data = self._content(change)
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -265,7 +296,8 @@ class RepoGuardVerifier(BaseVerifier):
                 {
                     "path": change.path,
                     "layer": change.layer,
-                    "kind": "deleted" if change.deleted else "content",
+                    "kind": kind,
+                    "mode": mode,
                     "content_hash": hashlib.sha256(data).hexdigest(),
                 }
             )
@@ -277,29 +309,45 @@ class RepoGuardVerifier(BaseVerifier):
                     break
         return entries, hits
 
-    def _content(self, change: _Change, head: str | None) -> bytes:
+    def _content(self, change: _Change) -> tuple[str, str, bytes]:
+        if change.deleted:
+            return "deleted", "000000", b""
         if change.layer == "worktree":
             path = self.repo_root / change.path
             if not path.parent.resolve().is_relative_to(self.repo_root):
                 raise VeridianConfigError(f"path escapes the worktree: {change.path!r}")
-            if path.is_symlink():
+            file_stat = path.lstat()
+            mode = format(stat.S_IMODE(file_stat.st_mode), "04o")
+            if stat.S_ISLNK(file_stat.st_mode):
+                kind = "symlink"
                 data = os.fsencode(os.readlink(path))
-            elif path.is_file():
+            elif stat.S_ISREG(file_stat.st_mode):
+                kind = "file"
                 with path.open("rb") as handle:
+                    opened_stat = os.fstat(handle.fileno())
+                    if (
+                        not os.path.samestat(file_stat, opened_stat)
+                        or opened_stat.st_mode != file_stat.st_mode
+                    ):
+                        raise VeridianConfigError(
+                            f"worktree file changed during scan: {change.path!r}"
+                        )
                     data = handle.read(self.max_scan_bytes + 1)
             else:
                 raise VeridianConfigError(f"cannot read worktree file: {change.path!r}")
         else:
-            ref = ":0" if change.layer == "index" else head
-            object_id = (
-                self._git("rev-parse", "--verify", "--end-of-options", f"{ref}:{change.path}")
-                .decode("ascii")
-                .strip()
-            )
-            size = self._git("cat-file", "-s", object_id).strip()
+            if (
+                change.mode is None
+                or change.mode not in _GIT_FILE_TYPES
+                or change.object_id is None
+            ):
+                raise VeridianConfigError(f"unsupported Git file type: {change.path!r}")
+            mode = change.mode
+            kind = _GIT_FILE_TYPES[mode]
+            size = self._git("cat-file", "-s", change.object_id).strip()
             if not size.isdigit() or int(size) > self.max_scan_bytes:
                 raise VeridianConfigError(f"{change.path!r} exceeds the scan limit")
-            data = self._git("cat-file", "blob", object_id)
+            data = self._git("cat-file", "blob", change.object_id)
         if len(data) > self.max_scan_bytes:
             raise VeridianConfigError(f"{change.path!r} exceeds the scan limit")
-        return data
+        return kind, mode, data

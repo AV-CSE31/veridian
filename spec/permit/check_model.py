@@ -9,9 +9,11 @@ from pathlib import Path
 
 _MODEL = Path(__file__).with_name("PermitExecution.tla")
 _MUTANTS = {
-    "recheck-recovery": "RecoveryNeverReadsFreshness",
-    "accept-stale-time": "FreshAndUnrevokedAtRedemption",
-    "forget-unseen-revoke": "FreshAndUnrevokedAtRedemption",
+    "recheck-recovery": "Invariant RecoveryNeverReadsFreshness is violated",
+    "accept-stale-time": "Invariant FreshAndUnrevokedAtRedemption is violated",
+    "forget-unseen-revoke": "Invariant FreshAndUnrevokedAtRedemption is violated",
+    "allow-expired-dispatch": "Invariant DispatchEnforcesDeadline is violated",
+    "freeze-provisional-receipt": "Temporal properties were violated",
 }
 
 
@@ -59,11 +61,11 @@ def main() -> None:
         for line in baseline.stdout.splitlines():
             if "states generated" in line or "No error has been found" in line:
                 print(line)
-        for mutation, invariant in _MUTANTS.items():
+        for mutation, violation in _MUTANTS.items():
             mutant = _run(tlc, mutation, work)
-            if mutant.returncode == 0 or f"Invariant {invariant} is violated" not in mutant.stdout:
+            if mutant.returncode == 0 or violation not in mutant.stdout:
                 raise SystemExit(mutant.stdout + mutant.stderr)
-            print(f"{mutation}: {invariant} violation detected")
+            print(f"{mutation}: {violation}")
 
 
 if __name__ == "__main__":

@@ -38,8 +38,17 @@ that the same artifact has been published to PyPI.
   sandbox.
 - The reference WAL ledger and SQLite permit/outbox store are single-host
   components, not distributed consensus systems.
-- Exactly-once economic effects require the downstream adapter to honor the
+- The executor checks the permit window during redemption and before dispatch.
+  A deadline-capable adapter enforces that window at the destination under the
+  same authority that starts the effect.
+- A committed result can be recovered from a stored receipt or trusted read-only
+  lookup. A provisional acknowledgment stays eligible for reconciliation.
+  Exactly-once economic effects depend on the downstream system honoring the
   supplied idempotency key.
+- The OPA extension evaluates approved local Rego against host-authenticated
+  state and evidence. Deploy the OPA executable and source under host control.
+  It restricts policy capabilities and uses a subprocess timeout. Treat the
+  process as part of the trusted execution boundary.
 
 See the README's **Current Boundaries** section for additional non-guarantees.
 

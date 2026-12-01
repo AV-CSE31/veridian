@@ -35,6 +35,34 @@ npm install --prefix .venv/agentropy-policy-tools/cedar --ignore-scripts @cedar-
 
 `--engine opa` and `--engine cedar` run the relevant columns independently and work with native Windows binaries. The full command prints each verdict, any mismatches, and the calculated gate result.
 
+## Compare the Veridian OPA extension
+
+Install this checkout in the same environment and add `--with-extension --repetitions 3` to the full comparison.
+
+```sh
+.venv/agentropy-policy-tools/acs/bin/python -m pip install -e .
+.venv/agentropy-policy-tools/acs/bin/python benchmarks/agentropy_gate/compare.py \
+  --cedar-package .venv/agentropy-policy-tools/cedar/node_modules/@cedar-policy/cedar-wasm \
+  --with-extension --repetitions 3
+```
+
+The extension evaluates the same Rego conditions through `OpaContract.decide`. The runner builds the original fixture from the canonical proposed action, authorized state, and host-supplied evidence bound by a digest. Observed outcomes are supplied as synthetic evidence for this comparison. The extension regression tests separately exercise permit redemption and signed receipt verification.
+
+The runner rotates the path order between repetitions, verifies every verdict, and reports median and nearest-rank p95 wall-clock time per 12-fixture batch. The measurements include setup, process launch, fixture encoding and decision handling. Cedar loads WASM once per batch. The standalone OPA, AGT Rego backend and Veridian extension invoke OPA for each fixture. The extension also validates the fixture bindings and builds a decision and snapshot. Timings characterize these invocation paths on the measuring machine.
+
+### Recorded run
+
+The Linux x86-64 run after the bounded I/O changes matched all 144
+verdicts across four paths and 3 repetitions. Times are milliseconds per
+12-fixture batch.
+
+| Evaluation path | Median | p95 |
+| --- | ---: | ---: |
+| OPA | 11,261.182 | 31,799.132 |
+| Cedar | 673.303 | 1,165.745 |
+| Microsoft AGT Rego backend | 12,293.220 | 18,388.998 |
+| Veridian OPA extension | 12,978.279 | 18,815.874 |
+
 ## Sources
 
 - [Microsoft AGT ACS policy layer and host contract](https://microsoft.github.io/agent-governance-toolkit/packages/agent-control-specification/)

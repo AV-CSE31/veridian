@@ -15,6 +15,7 @@ from veridian.assurance import (
 )
 from veridian.effects import (
     EffectExecutionError,
+    EffectReason,
     EffectReceiptType,
     ExecutionPermitV1,
     PermitError,
@@ -131,6 +132,7 @@ def test_pending_effect_without_lookup_remains_unresolved(tmp_path: Path) -> Non
 
     class DispatchOnly:
         adapter_id = rail.adapter_id
+        enforces_permit_window = True
         dispatch = staticmethod(rail.dispatch)
 
     path = tmp_path / "effects.db"
@@ -161,6 +163,17 @@ def test_revocation_before_registration_persists(tmp_path: Path) -> None:
 
     with pytest.raises(PermitError, match="revoked"):
         SqlitePermitStore(path).register(permit)
+
+
+def test_re_registering_a_revoked_permit_is_refused(tmp_path: Path) -> None:
+    _, permit, _ = _executor_fixtures._authorized_action()
+    store = SqlitePermitStore(tmp_path / "effects.db")
+    store.register(permit)
+    store.revoke(permit.permit_id, reason="cancelled", revoked_at=permit.issued_at)
+
+    with pytest.raises(PermitError, match="revoked") as error:
+        store.register(permit)
+    assert error.value.reason is EffectReason.REVOKED
 
 
 def test_execution_accepts_only_the_signed_permit_and_action() -> None:

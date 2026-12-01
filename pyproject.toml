@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "veridian-ai"
-version = "0.4.0"
+version = "0.5.0a1"
 description = "Deterministic verification and replay-safe runtime for production AI agent workflows."
 authors = [{ name = "Veridian contributors" }]
 license = { text = "MIT" }
@@ -37,9 +37,9 @@ classifiers = [
 
 dependencies = [
     # Exact-byte Ed25519 signing and independent proof verification
-    "cryptography>=43",
+    "cryptography>=50.0.0",
     # Cross-process file locking for atomic ledger writes
-    "filelock>=3.13",
+    "filelock>=4.2.1",
     # Sound, recursive JSON Schema validation (Draft 2020-12) for the schema verifier
     "jsonschema>=4.18",
 ]
@@ -49,11 +49,11 @@ veridian = "veridian.cli:main"
 
 [project.optional-dependencies]
 llm = [
-    "litellm>=1.55.0",
+    "litellm>=1.111.1",
     "tiktoken>=0.7",
 ]
 pdf = [
-    "pypdf>=4.3",
+    "pypdf>=7.2.0",
 ]
 http = [
     "httpx>=0.27",

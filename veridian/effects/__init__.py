@@ -7,10 +7,12 @@ from ._attestation import (
     sign_execution_permit,
     verify_effect_receipt,
     verify_execution_permit,
+    verify_permit_binding,
 )
 from ._errors import (
     EffectError,
     EffectExecutionError,
+    EffectReason,
     EffectValidationError,
     PermitError,
     PermitReplayError,
@@ -39,6 +41,7 @@ __all__ = [
     "EffectExecutionError",
     "EffectEventType",
     "EffectEventV1",
+    "EffectReason",
     "EffectReceiptType",
     "EffectReceiptV1",
     "EffectState",
@@ -62,4 +65,5 @@ __all__ = [
     "sign_execution_permit",
     "verify_effect_receipt",
     "verify_execution_permit",
+    "verify_permit_binding",
 ]

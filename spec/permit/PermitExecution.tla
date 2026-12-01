@@ -24,7 +24,7 @@ Init ==
     /\ intentCount = 0
     /\ validAtRedemption = FALSE
     /\ effect = "not-started"
-    /\ receipt = FALSE
+    /\ receipt = "none"
     /\ crashed = "none"
     /\ recoveryReadFreshness = FALSE
 
@@ -62,9 +62,18 @@ Dispatch(worker) ==
     /\ worker = owner
     /\ worker # crashed
     /\ effect = "not-started"
-    /\ effect' = "started"
+    /\ (~expired \/ Mutation = "allow-expired-dispatch")
+    /\ effect' = IF expired THEN "started-after-expiry" ELSE "started"
     /\ UNCHANGED <<permit, expired, stateCurrent, policyCurrent, revokeRequested,
                     owner, intentCount, validAtRedemption, receipt, crashed,
+                    recoveryReadFreshness>>
+
+Acknowledge ==
+    /\ effect = "started"
+    /\ receipt = "none"
+    /\ receipt' = "provisional"
+    /\ UNCHANGED <<permit, expired, stateCurrent, policyCurrent, revokeRequested,
+                    owner, intentCount, validAtRedemption, effect, crashed,
                     recoveryReadFreshness>>
 
 CommitEffect ==
@@ -77,9 +86,10 @@ CommitEffect ==
 Recover(worker) ==
     /\ worker # crashed
     /\ effect = "committed"
-    /\ ~receipt
+    /\ receipt # "terminal"
     /\ (Mutation # "recheck-recovery" \/ Fresh)
-    /\ receipt' = TRUE
+    /\ (Mutation # "freeze-provisional-receipt" \/ receipt = "none")
+    /\ receipt' = "terminal"
     /\ recoveryReadFreshness' = (Mutation = "recheck-recovery")
     /\ UNCHANGED <<permit, expired, stateCurrent, policyCurrent, revokeRequested,
                     owner, intentCount, validAtRedemption, effect, crashed>>
@@ -118,6 +128,7 @@ Next ==
     \/ Register
     \/ Revoke
     \/ \E worker \in Workers : Redeem(worker) \/ Dispatch(worker) \/ Crash(worker)
+    \/ Acknowledge
     \/ CommitEffect
     \/ RecordReceipt
     \/ Expire
@@ -130,19 +141,20 @@ TypeOK ==
     /\ permit \in PermitStates
     /\ owner \in Workers \cup {"none"}
     /\ crashed \in Workers \cup {"none"}
-    /\ effect \in {"not-started", "started", "committed"}
+    /\ effect \in {"not-started", "started", "started-after-expiry", "committed"}
     /\ intentCount \in Nat
     /\ expired \in BOOLEAN
     /\ stateCurrent \in BOOLEAN
     /\ policyCurrent \in BOOLEAN
     /\ revokeRequested \in BOOLEAN
     /\ validAtRedemption \in BOOLEAN
-    /\ receipt \in BOOLEAN
+    /\ receipt \in {"none", "provisional", "terminal"}
     /\ recoveryReadFreshness \in BOOLEAN
 
 DispatchHasValidIntent == effect # "not-started" => validAtRedemption /\ intentCount = 1
 OneIntentPerPermit == intentCount <= 1
 FreshAndUnrevokedAtRedemption == permit = "redeemed" => validAtRedemption
-CommittedEffectGetsReceipt == (effect = "committed") ~> receipt
+DispatchEnforcesDeadline == effect # "started-after-expiry"
+CommittedEffectGetsReceipt == (effect = "committed") ~> (receipt = "terminal")
 RecoveryNeverReadsFreshness == ~recoveryReadFreshness
 =============================================================================

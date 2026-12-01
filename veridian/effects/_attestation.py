@@ -13,9 +13,9 @@ from veridian.assurance import (
     verify_attestation,
 )
 from veridian.assurance._canonical import require_digest, require_string
-from veridian.assurance._model import parse_utc_second
 
-from ._errors import EffectValidationError, PermitError
+from ._errors import EffectReason, EffectValidationError, PermitError
+from ._freshness import require_permit_window
 from ._permit import ExecutionPermitV1
 from ._receipt import EFFECT_RECEIPT_PAYLOAD_TYPE, EffectReceiptV1
 
@@ -61,7 +61,7 @@ def verify_execution_permit(
 ) -> VerifiedExecutionPermit:
     """Verify a signed permit and all volatile executor-side bindings."""
 
-    verified = _verify_permit_binding(
+    verified = verify_permit_binding(
         envelope, keys=keys, semantics=semantics, expected_audience=expected_audience
     )
     _check_permit_freshness(
@@ -70,13 +70,14 @@ def verify_execution_permit(
     return verified
 
 
-def _verify_permit_binding(
+def verify_permit_binding(
     envelope: bytes,
     *,
     keys: VerificationKeyProvider,
     semantics: ActionSemanticsV1,
     expected_audience: str,
 ) -> VerifiedExecutionPermit:
+    """Verify the signature, audience and exact action binding for recovery or audit."""
     if not isinstance(semantics, ActionSemanticsV1):
         raise PermitError("execution permit requires ActionSemanticsV1")
     try:
@@ -95,9 +96,14 @@ def _verify_permit_binding(
     except PermitError as exc:
         raise PermitError(f"attested permit payload is invalid: {exc}") from exc
     if permit.semantic_digest != semantics.digest:
-        raise PermitError("permit semantic digest does not match the exact action")
+        raise PermitError(
+            "permit semantic digest does not match the exact action",
+            reason=EffectReason.ACTION_MISMATCH,
+        )
     if permit.audience != expected_audience:
-        raise PermitError("permit audience does not match this executor")
+        raise PermitError(
+            "permit audience does not match this executor", reason=EffectReason.AUDIENCE_MISMATCH
+        )
     return VerifiedExecutionPermit(permit, verified.verified_key_ids)
 
 
@@ -110,19 +116,13 @@ def _check_permit_freshness(
     try:
         current_state_digest = require_digest(current_state_digest, "current_state_digest")
         current_policy_digest = require_digest(current_policy_digest, "current_policy_digest")
-        now = parse_utc_second(verified_at, "verified_at")
     except AssuranceError as exc:
         raise PermitError(str(exc)) from exc
     if permit.state_digest != current_state_digest:
-        raise PermitError("permit state is stale")
+        raise PermitError("permit state is stale", reason=EffectReason.STATE_STALE)
     if permit.policy_digest != current_policy_digest:
-        raise PermitError("permit policy is stale")
-    start = parse_utc_second(permit.not_before, "permit.not_before")
-    end = parse_utc_second(permit.expires_at, "permit.expires_at")
-    if now < start:
-        raise PermitError("permit is not yet valid")
-    if now >= end:
-        raise PermitError("permit has expired")
+        raise PermitError("permit policy is stale", reason=EffectReason.POLICY_STALE)
+    require_permit_window(permit.not_before, permit.expires_at, verified_at)
 
 
 def sign_effect_receipt(receipt: EffectReceiptV1, signer: Signer | None) -> bytes:

@@ -219,13 +219,15 @@ def test_repeating_revocation_does_not_overwrite_its_reason(tmp_path: Path) -> N
         _redeem(store, permit)
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_store_upgrade_preserves_existing_permits(tmp_path: Path, version: int) -> None:
     permit = _permit()
     path = tmp_path / "effects.db"
     SqlitePermitStore(path).register(permit)
     with sqlite3.connect(path) as connection:
-        connection.execute("DROP TABLE permit_tombstones")
+        connection.execute("ALTER TABLE effect_outbox DROP COLUMN previous_receipt_envelope")
+        if version < 3:
+            connection.execute("DROP TABLE permit_tombstones")
         connection.execute("UPDATE store_metadata SET value = ?", (str(version),))
         if version == 1:
             connection.execute("ALTER TABLE effect_outbox DROP COLUMN external_reference_digest")

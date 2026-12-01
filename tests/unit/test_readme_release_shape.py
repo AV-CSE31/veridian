@@ -5,10 +5,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_readme_describes_the_v04_assurance_runtime_truthfully() -> None:
+def test_readme_describes_the_assurance_runtime_truthfully() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
-    assert "The `0.4.0` source line remains alpha software" in readme
+    assert "This release candidate remains alpha software" in readme
     assert "requires `cryptography`, `filelock`, and `jsonschema`" in readme
     assert "examples/decorator_release_gate.py" in readme
     assert "examples/coding_agent_verification_demo.py" in readme

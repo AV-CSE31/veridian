@@ -13,11 +13,11 @@ from veridian.assurance._canonical import require_digest, require_string
 from veridian.assurance._model import parse_utc_second
 
 from ._attestation import _check_permit_freshness
-from ._errors import PermitError, PermitReplayError
-from ._freshness import Clock, StateProvider, system_clock
+from ._errors import EffectReason, PermitError, PermitReplayError
+from ._freshness import Clock, StateProvider, read_clock, require_permit_window, system_clock
 from ._permit import ExecutionPermitV1
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 class OutboxStatus(StrEnum):
@@ -42,6 +42,7 @@ class OutboxRecord:
     response_digest: str | None = None
     external_reference_digest: str | None = None
     receipt_envelope: bytes | None = None
+    previous_receipt_envelope: bytes | None = None
 
 
 class SqlitePermitStore:
@@ -115,7 +116,8 @@ class SqlitePermitStore:
                     dispatched_at TEXT,
                     response_digest TEXT,
                     external_reference_digest TEXT,
-                    receipt_envelope BLOB
+                    receipt_envelope BLOB,
+                    previous_receipt_envelope BLOB
                 );
                 CREATE INDEX IF NOT EXISTS effect_outbox_pending
                     ON effect_outbox(status, created_at, outbox_id);
@@ -145,7 +147,15 @@ class SqlitePermitStore:
                 if "receipt_envelope" not in columns:
                     connection.execute("ALTER TABLE effect_outbox ADD COLUMN receipt_envelope BLOB")
                 row = ("2",)
-            if row is not None and row[0] == "2":
+            if row is not None and row[0] in {"2", "3"}:
+                columns = {
+                    str(item[1])
+                    for item in connection.execute("PRAGMA table_info(effect_outbox)").fetchall()
+                }
+                if "previous_receipt_envelope" not in columns:
+                    connection.execute(
+                        "ALTER TABLE effect_outbox ADD COLUMN previous_receipt_envelope BLOB"
+                    )
                 connection.execute(
                     "UPDATE store_metadata SET value = ? WHERE key = 'schema_version'",
                     (str(_SCHEMA_VERSION),),
@@ -171,7 +181,7 @@ class SqlitePermitStore:
             ).fetchone()
             is not None
         ):
-            raise PermitError("permit is revoked")
+            raise PermitError("permit is revoked", reason=EffectReason.REVOKED)
 
     def register(self, permit: ExecutionPermitV1) -> None:
         """Persist a validated permit payload; exact retries are idempotent."""
@@ -184,14 +194,19 @@ class SqlitePermitStore:
             self._begin(connection)
             self._check_tombstone(connection, permit.permit_id)
             row = connection.execute(
-                "SELECT permit_digest, permit_bytes FROM permits WHERE permit_id = ?",
+                "SELECT permit_digest, permit_bytes, status FROM permits WHERE permit_id = ?",
                 (permit.permit_id,),
             ).fetchone()
             if row is not None:
+                if row[2] == "revoked":
+                    raise PermitError("permit is revoked", reason=EffectReason.REVOKED)
                 if row[0] == permit.digest and bytes(row[1]) == encoded:
                     connection.commit()
                     return
-                raise PermitError("conflicting permit_id is already registered")
+                raise PermitError(
+                    "conflicting permit_id is already registered",
+                    reason=EffectReason.REGISTRATION_CONFLICT,
+                )
             connection.execute(
                 """
                 INSERT INTO permits(
@@ -212,7 +227,10 @@ class SqlitePermitStore:
             raise
         except sqlite3.IntegrityError as exc:
             connection.rollback()
-            raise PermitError("permit nonce or digest is already registered") from exc
+            raise PermitError(
+                "permit nonce or digest is already registered",
+                reason=EffectReason.REGISTRATION_CONFLICT,
+            ) from exc
         except sqlite3.Error as exc:
             connection.rollback()
             raise PermitError(f"cannot register permit: {exc}") from exc
@@ -244,6 +262,7 @@ class SqlitePermitStore:
         audience: str,
         dispatch_payload: bytes,
         state_provider: StateProvider,
+        can_dispatch: bool = True,
     ) -> tuple[OutboxRecord, bool]:
         """Return the outbox and whether this transaction created it."""
         if not isinstance(permit, ExecutionPermitV1):
@@ -255,7 +274,10 @@ class SqlitePermitStore:
         if not isinstance(dispatch_payload, bytes) or not dispatch_payload:
             raise PermitError("dispatch_payload must be non-empty bytes")
         if audience != permit.audience:
-            raise PermitError("permit audience does not match this executor")
+            raise PermitError(
+                "permit audience does not match this executor",
+                reason=EffectReason.AUDIENCE_MISMATCH,
+            )
 
         payload_digest = sha256_digest(dispatch_payload)
         redemption_digest = sha256_digest(
@@ -290,18 +312,21 @@ class SqlitePermitStore:
                 (permit.permit_id,),
             ).fetchone()
             if row is None:
-                raise PermitError("permit is not registered")
+                raise PermitError("permit is not registered", reason=EffectReason.NOT_REGISTERED)
             if row[0] != permit.digest or bytes(row[1]) != permit.to_bytes():
                 raise PermitError("registered permit payload does not match")
             status = str(row[2])
             if status == "revoked":
-                raise PermitError("permit is revoked")
+                raise PermitError("permit is revoked", reason=EffectReason.REVOKED)
             if status == "redeemed":
                 if row[3] != redemption_digest:
                     raise PermitReplayError("permit replay changed the authorized dispatch")
                 outbox_row = self._select_outbox(connection, outbox_id)
                 if outbox_row is None:
-                    raise PermitError("redeemed permit is missing its durable outbox")
+                    raise PermitError(
+                        "redeemed permit is missing its durable outbox",
+                        reason=EffectReason.OUTBOX_MISSING,
+                    )
                 record = self._outbox_record(outbox_row)
                 if (
                     record.permit_id != permit.permit_id
@@ -312,11 +337,19 @@ class SqlitePermitStore:
                     raise PermitError("stored outbox does not match the authorized dispatch")
                 connection.commit()
                 return record, False
+            if not can_dispatch:
+                raise PermitError(
+                    "the adapter cannot enforce the permit window at its destination",
+                    reason=EffectReason.DEADLINE_UNSUPPORTED,
+                )
             try:
                 state_digest, policy_digest = state_provider(permit)
-                redeemed_at = self._clock()
             except Exception as exc:
-                raise PermitError("trusted freshness data is unavailable") from exc
+                raise PermitError(
+                    "trusted freshness data is unavailable",
+                    reason=EffectReason.FRESHNESS_UNAVAILABLE,
+                ) from exc
+            redeemed_at = read_clock(self._clock)
             _check_permit_freshness(permit, state_digest, policy_digest, redeemed_at)
             updated = connection.execute(
                 """
@@ -360,13 +393,16 @@ class SqlitePermitStore:
         finally:
             connection.close()
 
+    def _require_open_for_dispatch(self, permit: ExecutionPermitV1) -> None:
+        require_permit_window(permit.not_before, permit.expires_at, read_clock(self._clock))
+
     @staticmethod
     def _select_outbox(connection: sqlite3.Connection, outbox_id: str) -> tuple[object, ...] | None:
         row = connection.execute(
             """
             SELECT outbox_id, permit_id, idempotency_key, dispatch_payload,
                    payload_digest, status, created_at, dispatched_at, response_digest,
-                   external_reference_digest, receipt_envelope
+                   external_reference_digest, receipt_envelope, previous_receipt_envelope
             FROM effect_outbox WHERE outbox_id = ?
             """,
             (outbox_id,),
@@ -393,6 +429,9 @@ class SqlitePermitStore:
                 receipt_envelope=None
                 if row[10] is None
                 else SqlitePermitStore._blob(row[10], "receipt envelope"),
+                previous_receipt_envelope=None
+                if row[11] is None
+                else SqlitePermitStore._blob(row[11], "previous receipt envelope"),
             )
         except (IndexError, TypeError, ValueError) as exc:
             raise PermitError("permit outbox row is corrupted") from exc
@@ -412,7 +451,7 @@ class SqlitePermitStore:
                 """
                 SELECT outbox_id, permit_id, idempotency_key, dispatch_payload,
                        payload_digest, status, created_at, dispatched_at, response_digest,
-                       external_reference_digest, receipt_envelope
+                       external_reference_digest, receipt_envelope, previous_receipt_envelope
                 FROM effect_outbox
                 WHERE status = 'pending'
                 ORDER BY created_at, outbox_id
@@ -434,7 +473,7 @@ class SqlitePermitStore:
                 "SELECT redemption_count FROM permits WHERE permit_id = ?", (permit_id,)
             ).fetchone()
             if row is None:
-                raise PermitError("permit is not registered")
+                raise PermitError("permit is not registered", reason=EffectReason.NOT_REGISTERED)
             return int(row[0])
         except PermitError:
             raise
@@ -467,16 +506,22 @@ class SqlitePermitStore:
                     (permit_id,),
                 ).fetchone()
                 if tombstone != (reason, revoked_at):
-                    raise PermitError("conflicting permit revocation")
+                    raise PermitError(
+                        "conflicting permit revocation", reason=EffectReason.REVOCATION_CONFLICT
+                    )
                 connection.commit()
                 return
             if row[0] == "redeemed":
-                raise PermitError("redeemed permit cannot be revoked")
+                raise PermitError(
+                    "redeemed permit cannot be revoked", reason=EffectReason.ALREADY_REDEEMED
+                )
             if row[0] == "revoked":
                 if row[1] == reason and row[2] == revoked_at:
                     connection.commit()
                     return
-                raise PermitError("conflicting permit revocation")
+                raise PermitError(
+                    "conflicting permit revocation", reason=EffectReason.REVOCATION_CONFLICT
+                )
             connection.execute(
                 """
                 UPDATE permits
@@ -504,6 +549,40 @@ class SqlitePermitStore:
         external_reference_digest: str | None = None,
         receipt_envelope: bytes | None = None,
     ) -> OutboxRecord:
+        """Record the terminal result for a low-level caller with no prior receipt."""
+        current = self._record_observation(
+            outbox_id,
+            response_digest=response_digest,
+            dispatched_at=dispatched_at,
+            external_reference_digest=external_reference_digest,
+            receipt_envelope=receipt_envelope,
+            terminal=True,
+            expected_previous=None,
+        )
+        if (
+            current.status is not OutboxStatus.DISPATCHED
+            or current.response_digest != response_digest
+            or (
+                external_reference_digest is not None
+                and current.external_reference_digest != external_reference_digest
+            )
+            or (receipt_envelope is not None and current.receipt_envelope != receipt_envelope)
+        ):
+            raise PermitError("conflicting outbox completion", reason=EffectReason.RECEIPT_CONFLICT)
+        return current
+
+    def _record_observation(
+        self,
+        outbox_id: str,
+        *,
+        response_digest: str,
+        dispatched_at: str,
+        external_reference_digest: str | None,
+        receipt_envelope: bytes | None,
+        terminal: bool,
+        expected_previous: bytes | None,
+    ) -> OutboxRecord:
+        """Atomically record the expected receipt transition or return the winning row."""
         try:
             outbox_id = require_string(outbox_id, "outbox_id")
             response_digest = require_digest(response_digest, "response_digest")
@@ -527,41 +606,35 @@ class SqlitePermitStore:
             self._begin(connection)
             row = self._select_outbox(connection, outbox_id)
             if row is None:
-                raise PermitError("outbox record does not exist")
+                raise PermitError(
+                    "outbox record does not exist", reason=EffectReason.OUTBOX_MISSING
+                )
             current = self._outbox_record(row)
-            if current.status is OutboxStatus.DISPATCHED:
-                if (
-                    current.response_digest != response_digest
-                    or (
-                        external_reference_digest is not None
-                        and current.external_reference_digest != external_reference_digest
-                    )
-                    or (
-                        receipt_envelope is not None
-                        and current.receipt_envelope != receipt_envelope
-                    )
-                ):
-                    raise PermitError("conflicting outbox completion")
+            if current.receipt_envelope != expected_previous or (
+                current.status is OutboxStatus.DISPATCHED and expected_previous is None
+            ):
                 connection.commit()
                 return current
             connection.execute(
                 """
                 UPDATE effect_outbox
-                SET status = 'dispatched', dispatched_at = ?, response_digest = ?,
-                    external_reference_digest = ?, receipt_envelope = ?
-                WHERE outbox_id = ? AND status = 'pending'
+                SET status = ?, dispatched_at = ?, response_digest = ?, external_reference_digest = ?,
+                    receipt_envelope = ?, previous_receipt_envelope = ?
+                WHERE outbox_id = ?
                 """,
                 (
+                    OutboxStatus.DISPATCHED if terminal else OutboxStatus.PENDING,
                     dispatched_at,
                     response_digest,
                     external_reference_digest,
                     receipt_envelope,
+                    expected_previous,
                     outbox_id,
                 ),
             )
             updated = self._select_outbox(connection, outbox_id)
             if updated is None:
-                raise PermitError("outbox record disappeared")
+                raise PermitError("outbox record disappeared", reason=EffectReason.OUTBOX_MISSING)
             record = self._outbox_record(updated)
             connection.commit()
             return record

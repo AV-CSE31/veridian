@@ -291,6 +291,7 @@ def run_showcase(database: Path) -> dict[str, object]:
     executor_keys = StaticKeyProvider.from_signers(executor_signer)
     rail = SyntheticRtgsAdapter(
         settlement_signer=ledger_signer,
+        clock=lambda: "2026-08-19T10:00:14Z",
         observed_at="2026-08-19T10:00:14Z",
         starting_ledger_version=snapshot.ledger_version,
     )

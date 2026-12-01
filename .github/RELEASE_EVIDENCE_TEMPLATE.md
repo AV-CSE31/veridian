@@ -1,63 +1,46 @@
-## Release Evidence Block
+## Release evidence
 
-Use this block in every public GitHub release post.
-Do not publish a release note without completing all fields.
+Complete this record for the exact commit proposed for the GitHub release.
 
-### Metadata
+### Candidate
 
-- Version: `vX.Y.Z`
-- Date (UTC): `YYYY-MM-DD`
-- Commit: `<full_sha>`
-- PyPI package: `veridian-ai==X.Y.Z`
-- Release owner: `@handle`
+| Item | Evidence |
+| --- | --- |
+| Version and tag | |
+| Full commit SHA | |
+| Release owner and approval | |
+| Pull request and CI runs | |
+| Python, OPA, and TLC versions | |
 
-### Quality Gates
+### Verification
 
-- [ ] `ruff check .` (pass)
-- [ ] `ruff format --check .` (pass)
-- [ ] `mypy veridian/ --strict` (pass)
-- [ ] `pytest -q --tb=short` (pass)
-- [ ] `pytest --cov=veridian --cov-fail-under=85 -q` (pass, include coverage %)
+- [ ] Ruff lint, formatting, and strict mypy passed.
+- [ ] Full pytest run and coverage gate passed. Record passed, skipped, expected
+  failures, and coverage.
+- [ ] Protocol vectors, OPA checks, the model and its five mutations, and the
+  crash matrix passed. Record exactly what each run covered.
+- [ ] Dependency audit and final threat review completed. Link the reviewed
+  dependency inventory and any remaining findings.
+- [ ] Independent clean-install walkthrough completed. Record platform,
+  elapsed time, and failures.
+- [ ] Protected-path checks passed for tracked files and release archives.
 
-### Test Summary
+### Artifact and publication evidence
 
-- Total tests passed: `<n>`
-- Tests skipped: `<n>`
-- Failures: `0`
-- Key integration suites executed:
-  - [ ] `tests/integration/test_pause_resume.py`
-  - [ ] `tests/integration/test_activity_journal_runner.py`
-  - [ ] `tests/integration/test_replay_compat_runner.py`
-  - [ ] `tests/integration/test_parallel_parity.py`
-  - [ ] Adapter certification suites (LangGraph/CrewAI/matrix)
+| Artifact | Version | SHA-256 | Publish attestation |
+| --- | --- | --- | --- |
+| Wheel | | | |
+| Source distribution | | | |
 
-### Packaging Evidence
+- [ ] Twine validation and wheel-install smoke passed.
+- [ ] GitHub release tag matches the version and commit approved by the maintainer.
+- [ ] Trusted Publishing job succeeded and PyPI reports the approved version and files.
 
-- [ ] `uv build` produced:
-  - `dist/veridian_ai-X.Y.Z.tar.gz`
-  - `dist/veridian_ai-X.Y.Z-py3-none-any.whl`
-- [ ] `uv run --with twine python -m twine check dist/*.whl dist/*.tar.gz` (pass)
-- SHA256:
-  - `veridian_ai-X.Y.Z.tar.gz`: `<sha256>`
-  - `veridian_ai-X.Y.Z-py3-none-any.whl`: `<sha256>`
+### Claim-to-test mapping
 
-### Claim-to-Test Mapping
+| Release claim | Test, benchmark, or CI evidence |
+| --- | --- |
+| | |
 
-List each release claim and its validating test(s):
-
-| Claim | Test file(s) |
-|---|---|
-| `<claim 1>` | `<tests/...>` |
-| `<claim 2>` | `<tests/...>` |
-
-### Compatibility and Migration
-
-- Compatibility matrix updated: [ ] Yes [ ] N/A
-- Migration notes updated: [ ] Yes [ ] N/A
-- Breaking changes: [ ] None [ ] Present (link migration section)
-
-### Sign-off
-
-- [ ] Release note reviewed by maintainer
-- [ ] Evidence block verified against CI run logs
-- [ ] PyPI latest version matches release tag
+Link [migration notes](../RELEASING.md#permit-api-migration) and list any release
+limitations that affect users.

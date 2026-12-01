@@ -217,6 +217,7 @@ def test_usd_12_5m_agent_payment_is_verified_executed_once_and_reconciled(
     ledger_signer = Ed25519Signer.from_private_bytes("bank-ledger-key", _LEDGER_SEED)
     rail = SyntheticRtgsAdapter(
         settlement_signer=ledger_signer,
+        clock=lambda: "2026-08-19T10:00:14Z",
         observed_at="2026-08-19T10:00:14Z",
         starting_ledger_version=snapshot.ledger_version,
     )
