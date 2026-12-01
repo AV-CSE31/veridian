@@ -13,17 +13,17 @@ from __future__ import annotations
 
 import pytest
 
-from chit.core.events import TaskClaimed
-from chit.core.exceptions import (
-    ChitError,
+from veridian.core.events import TaskClaimed
+from veridian.core.exceptions import (
     ControlFlowSignal,
     CostLimitExceeded,
     HardControlViolation,
     HumanReviewRequired,
     TaskPauseRequested,
+    VeridianError,
 )
-from chit.hooks.base import BaseHook
-from chit.hooks.registry import HookRegistry
+from veridian.hooks.base import BaseHook
+from veridian.hooks.registry import HookRegistry
 
 
 class _RaisingHook(BaseHook):
@@ -112,10 +112,10 @@ class TestControlFlowSignalPropagation:
             reg.fire("before_task", TaskClaimed(run_id="r1"))
 
     def test_human_review_required_is_control_flow_signal(self) -> None:
-        """Backward-compat: HumanReviewRequired must still be a ChitError
+        """Backward-compat: HumanReviewRequired must still be a VeridianError
         AND now also a ControlFlowSignal."""
         exc = HumanReviewRequired(task_id="t1", reason="x")
-        assert isinstance(exc, ChitError)
+        assert isinstance(exc, VeridianError)
         assert isinstance(exc, ControlFlowSignal)
 
     def test_first_control_flow_signal_wins(self) -> None:

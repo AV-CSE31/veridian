@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from chit.assurance import ClauseStatus, Ed25519Signer, StaticKeyProvider
-from chit.banking import (
+from veridian.assurance import ClauseStatus, Ed25519Signer, StaticKeyProvider
+from veridian.banking import (
     BankingPostconditionError,
     BankJournalDirection,
     BankJournalLegV1,

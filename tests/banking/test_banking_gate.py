@@ -4,14 +4,14 @@ from dataclasses import replace
 
 import pytest
 
-from chit.assurance import (
+from veridian.assurance import (
     AuthorizationEnvelope,
     Disposition,
     Ed25519Signer,
     StaticKeyProvider,
     sha256_digest,
 )
-from chit.banking import (
+from veridian.banking import (
     BankApprovalV1,
     BankControlSnapshotV1,
     BankingGate,

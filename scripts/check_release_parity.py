@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 
 PYPI_JSON_URL = "https://pypi.org/pypi/{package}/json"
-DEFAULT_PACKAGE = "chit"
+DEFAULT_PACKAGE = "veridian-ai"
 TIMEOUT_SECONDS = 30
 
 

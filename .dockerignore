@@ -50,7 +50,7 @@ examples/
 ledger.json
 ledger.json.lock
 progress.md
-chit_trace.jsonl
+veridian_trace.jsonl
 dlq.json
 skills.json
 *.local

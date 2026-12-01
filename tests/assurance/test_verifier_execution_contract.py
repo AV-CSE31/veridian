@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from chit.assurance import (
+from veridian.assurance import (
     AssuranceVerificationError,
     ClauseStatus,
     IsolatedVerificationRequestV1,

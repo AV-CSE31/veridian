@@ -6,9 +6,9 @@
 
 - [ ] `ruff check .`
 - [ ] `ruff format --check .`
-- [ ] `mypy chit/ --strict`
+- [ ] `mypy veridian/ --strict`
 - [ ] `pytest -q --tb=short`
-- [ ] `pytest --cov=chit --cov-fail-under=85`
+- [ ] `pytest --cov=veridian --cov-fail-under=85`
 
 ## Production-Grade PR Checklist
 

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from chit.assurance import (
+from veridian.assurance import (
     ActionSemanticsV1,
     AuthorizationEnvelope,
     ClauseResultV1,
@@ -14,7 +14,7 @@ from chit.assurance import (
     Ed25519Signer,
     StaticKeyProvider,
 )
-from chit.effects import (
+from veridian.effects import (
     EffectReceiptType,
     EffectReceiptV1,
     ExecutionPermitV1,

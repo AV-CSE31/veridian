@@ -22,12 +22,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chit.core.report import (
+from veridian.core.report import (
     VerificationReport,
     append_report_jsonl,
     validate_report_chain,
 )
-from chit.core.task import Task, TaskResult
+from veridian.core.task import Task, TaskResult
 
 SIGNING_KEY = "audit-artifact-key-material-at-least-32"
 

@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from chit.math import (
+from veridian.math import (
     AffineBarrier,
     AffineTransition,
     BarrierVerifier,

@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-from chit.core.exceptions import VerificationError
-from chit.core.report import (
+from veridian.core.exceptions import VerificationError
+from veridian.core.report import (
     SCHEMA_VERSION,
     VerificationReport,
     append_report_jsonl,
@@ -14,7 +14,7 @@ from chit.core.report import (
     stable_hash,
     validate_report_chain,
 )
-from chit.core.task import Task, TaskResult
+from veridian.core.task import Task, TaskResult
 
 SIGNING_KEY = "unit-test-report-key-material-32-bytes"
 LEGACY_V1_REPORT = (

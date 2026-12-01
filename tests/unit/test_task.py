@@ -8,7 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from chit.core.task import (
+from veridian.core.task import (
     LedgerStats,
     Task,
     TaskPriority,

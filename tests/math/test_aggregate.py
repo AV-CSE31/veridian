@@ -1,4 +1,4 @@
-from chit.math import (
+from veridian.math import (
     AggregateEvent,
     AggregateVerifier,
     MathStatus,

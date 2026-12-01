@@ -1,4 +1,4 @@
-"""Verify an ordinary Python function with a Chit decorator.
+"""Verify an ordinary Python function with a Veridian decorator.
 
 Run with:
 
@@ -9,7 +9,7 @@ The example is deterministic and makes zero network calls.
 
 from __future__ import annotations
 
-from chit import verified
+from veridian import verified
 
 RELEASE_CONTRACT = {
     "required": ["decision", "risk", "reason"],

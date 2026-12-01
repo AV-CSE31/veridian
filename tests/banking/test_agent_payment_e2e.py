@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from chit.adapters import ActionSpecV1, OpenAIResponsesAdapter
-from chit.assurance import (
+from veridian.adapters import ActionSpecV1, OpenAIResponsesAdapter
+from veridian.assurance import (
     AuthorizationEnvelope,
     Disposition,
     Ed25519Signer,
     StaticKeyProvider,
     encode_profile_v1,
 )
-from chit.banking import (
+from veridian.banking import (
     BankApprovalV1,
     BankControlSnapshotV1,
     BankingGate,
@@ -20,14 +20,14 @@ from chit.banking import (
     sign_bank_snapshot,
     verify_bank_settlement,
 )
-from chit.effects import (
+from veridian.effects import (
     ExecutionPermitV1,
     SqlitePermitStore,
     TrustedExecutor,
     sign_execution_permit,
     verify_effect_receipt,
 )
-from chit.math import (
+from veridian.math import (
     BankLiquidityStress,
     BankPaymentMathPolicy,
     ControlLevel,

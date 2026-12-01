@@ -2,7 +2,7 @@ from decimal import ROUND_DOWN, Decimal, localcontext
 
 import pytest
 
-from chit.math import (
+from veridian.math import (
     ControlLevel,
     ControlPerturbation,
     DeltaComponent,
