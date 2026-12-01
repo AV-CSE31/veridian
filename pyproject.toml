@@ -66,7 +66,7 @@ dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
-    "ruff>=0.5",
+    "ruff==0.15.9",
     "mypy>=1.10",
     "pre-commit>=3.7",
     # Twine 7+ validates Core Metadata 2.5 emitted by current Hatchling.
