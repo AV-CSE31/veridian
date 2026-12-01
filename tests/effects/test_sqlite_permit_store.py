@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from veridian.assurance import (
     ClauseSeverity,
     ClauseStatus,
     DecisionPayloadV1,
+    VerificationSnapshotV1,
 )
 from veridian.effects import (
     ExecutionPermitV1,
@@ -55,10 +57,17 @@ def _permit() -> ExecutionPermitV1:
         evidence_ids=("ev_0123456789abcdef",),
         details={},
     )
+    snapshot = VerificationSnapshotV1(
+        authorization_envelope_digest=authorization.digest,
+        state_digest=authorization.state_digest,
+        evidence_ref_digests=(),
+        verifier_manifest_digests=(_MANIFEST,),
+        captured_at=authorization.not_before,
+    )
     decision = DecisionPayloadV1.decide(
         authorization_envelope_digest=authorization.digest,
         contract_digest=_CONTRACT,
-        snapshot_digest=_STATE,
+        snapshot_digest=snapshot.digest,
         clause_results=(clause,),
         policy_digests=(_POLICY,),
         verifier_manifest_digests=(_MANIFEST,),
@@ -66,6 +75,7 @@ def _permit() -> ExecutionPermitV1:
     return ExecutionPermitV1.issue(
         authorization=authorization,
         decision=decision,
+        snapshot=snapshot,
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -79,26 +89,22 @@ def _redeem(store: SqlitePermitStore, permit: ExecutionPermitV1) -> str:
     return store.redeem(
         permit,
         audience="bank-executor:prod",
-        current_state_digest=_STATE,
-        current_policy_digest=_POLICY,
+        state_provider=lambda _: (_STATE, _POLICY),
         dispatch_payload=b'{"amount_minor":12500000,"currency":"USD"}',
-        redeemed_at="2026-08-19T10:00:10Z",
     ).outbox_id
 
 
 def test_redemption_and_outbox_creation_are_one_durable_transaction(tmp_path: Path) -> None:
     path = tmp_path / "effects.db"
     permit = _permit()
-    store = SqlitePermitStore(path)
+    store = SqlitePermitStore(path, clock=lambda: "2026-08-19T10:00:10Z")
     store.register(permit)
 
     outbox = store.redeem(
         permit,
         audience="bank-executor:prod",
-        current_state_digest=_STATE,
-        current_policy_digest=_POLICY,
+        state_provider=lambda _: (_STATE, _POLICY),
         dispatch_payload=b'{"amount_minor":12500000,"currency":"USD"}',
-        redeemed_at="2026-08-19T10:00:10Z",
     )
 
     assert outbox.permit_id == permit.permit_id
@@ -111,7 +117,7 @@ def test_redemption_and_outbox_creation_are_one_durable_transaction(tmp_path: Pa
 
 
 def test_concurrent_exact_retries_create_one_redemption_and_one_outbox(tmp_path: Path) -> None:
-    store = SqlitePermitStore(tmp_path / "effects.db")
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: "2026-08-19T10:00:10Z")
     permit = _permit()
     store.register(permit)
 
@@ -124,7 +130,7 @@ def test_concurrent_exact_retries_create_one_redemption_and_one_outbox(tmp_path:
 
 
 def test_changed_replay_is_rejected_without_second_outbox(tmp_path: Path) -> None:
-    store = SqlitePermitStore(tmp_path / "effects.db")
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: "2026-08-19T10:00:10Z")
     permit = _permit()
     store.register(permit)
     _redeem(store, permit)
@@ -133,10 +139,8 @@ def test_changed_replay_is_rejected_without_second_outbox(tmp_path: Path) -> Non
         store.redeem(
             permit,
             audience="bank-executor:prod",
-            current_state_digest=_STATE,
-            current_policy_digest=_POLICY,
+            state_provider=lambda _: (_STATE, _POLICY),
             dispatch_payload=b'{"amount_minor":12500001,"currency":"USD"}',
-            redeemed_at="2026-08-19T10:00:11Z",
         )
 
     assert len(store.pending_outbox()) == 1
@@ -159,7 +163,7 @@ def test_context_mismatch_or_expiry_fails_before_consumption(
     redeemed_at: str,
     match: str,
 ) -> None:
-    store = SqlitePermitStore(tmp_path / "effects.db")
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: redeemed_at)
     permit = _permit()
     store.register(permit)
 
@@ -167,10 +171,8 @@ def test_context_mismatch_or_expiry_fails_before_consumption(
         store.redeem(
             permit,
             audience=audience,
-            current_state_digest=state_digest,
-            current_policy_digest=policy_digest,
+            state_provider=lambda _: (state_digest, policy_digest),
             dispatch_payload=b"{}",
-            redeemed_at=redeemed_at,
         )
 
     assert store.redemption_count(permit.permit_id) == 0
@@ -178,7 +180,7 @@ def test_context_mismatch_or_expiry_fails_before_consumption(
 
 
 def test_revocation_is_fail_closed_and_idempotent(tmp_path: Path) -> None:
-    store = SqlitePermitStore(tmp_path / "effects.db")
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: "2026-08-19T10:00:10Z")
     permit = _permit()
     store.register(permit)
 
@@ -197,8 +199,108 @@ def test_revocation_is_fail_closed_and_idempotent(tmp_path: Path) -> None:
         _redeem(store, permit)
 
 
-def test_outbox_completion_is_idempotent_but_conflicts_fail_closed(tmp_path: Path) -> None:
+def test_redemption_is_terminal_for_revocation(tmp_path: Path) -> None:
+    permit = _permit()
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: permit.issued_at)
+    store.register(permit)
+    _redeem(store, permit)
+    with pytest.raises(PermitError, match="redeemed permit"):
+        store.revoke(permit.permit_id, reason="cancelled", revoked_at=permit.issued_at)
+
+
+def test_repeating_revocation_does_not_overwrite_its_reason(tmp_path: Path) -> None:
+    permit = _permit()
     store = SqlitePermitStore(tmp_path / "effects.db")
+    store.revoke(permit.permit_id, reason="cancelled", revoked_at=permit.issued_at)
+    store.revoke(permit.permit_id, reason="cancelled", revoked_at=permit.issued_at)
+    with pytest.raises(PermitError, match="conflicting"):
+        store.revoke(permit.permit_id, reason="other reason", revoked_at=permit.issued_at)
+    with pytest.raises(PermitError, match="revoked"):
+        _redeem(store, permit)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_store_upgrade_preserves_existing_permits(tmp_path: Path, version: int) -> None:
+    permit = _permit()
+    path = tmp_path / "effects.db"
+    SqlitePermitStore(path).register(permit)
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE permit_tombstones")
+        connection.execute("UPDATE store_metadata SET value = ?", (str(version),))
+        if version == 1:
+            connection.execute("ALTER TABLE effect_outbox DROP COLUMN external_reference_digest")
+            connection.execute("ALTER TABLE effect_outbox DROP COLUMN receipt_envelope")
+    connection.close()
+
+    upgraded = SqlitePermitStore(path, clock=lambda: permit.issued_at)
+    _redeem(upgraded, permit)
+    assert upgraded.redemption_count(permit.permit_id) == 1
+
+
+def test_store_rejects_an_unsupported_schema(tmp_path: Path) -> None:
+    path = tmp_path / "effects.db"
+    SqlitePermitStore(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE store_metadata SET value = '999'")
+    connection.close()
+    with pytest.raises(PermitError, match="unsupported permit-store schema"):
+        SqlitePermitStore(path)
+
+
+def test_store_requires_a_durable_location(tmp_path: Path) -> None:
+    with pytest.raises(PermitError, match="durable file path"):
+        SqlitePermitStore(":memory:")
+    with pytest.raises(PermitError, match="positive"):
+        SqlitePermitStore(tmp_path / "effects.db", busy_timeout_ms=0)
+    with pytest.raises(PermitError, match="cannot open permit store"):
+        SqlitePermitStore(tmp_path / "missing" / "effects.db")
+
+
+def test_completion_requires_a_known_intent_and_complete_receipt(tmp_path: Path) -> None:
+    store = SqlitePermitStore(tmp_path / "effects.db")
+    observed = "2026-08-19T10:00:12Z"
+    digest = "sha256:" + "a" * 64
+    with pytest.raises(PermitError, match="does not exist"):
+        store.mark_dispatched("unknown", response_digest=digest, dispatched_at=observed)
+    with pytest.raises(PermitError, match="supplied together"):
+        store.mark_dispatched(
+            "unknown", response_digest=digest, dispatched_at=observed, receipt_envelope=b"{}"
+        )
+    with pytest.raises(PermitError, match="non-empty bytes"):
+        store.mark_dispatched(
+            "unknown",
+            response_digest=digest,
+            dispatched_at=observed,
+            receipt_envelope=b"",
+            external_reference_digest=digest,
+        )
+
+
+@pytest.mark.parametrize("limit", [False, 0, -1])
+def test_store_requires_a_positive_outbox_read_limit(tmp_path: Path, limit: int) -> None:
+    store = SqlitePermitStore(tmp_path / "effects.db")
+    with pytest.raises(PermitError, match="positive integer"):
+        store.pending_outbox(limit=limit)
+
+
+def test_store_refuses_unavailable_trusted_state_without_redeeming(tmp_path: Path) -> None:
+    permit = _permit()
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: permit.issued_at)
+    store.register(permit)
+
+    def unavailable(_: ExecutionPermitV1) -> tuple[str, str]:
+        raise OSError("state source temporarily unavailable")
+
+    with pytest.raises(PermitError, match="trusted freshness"):
+        store.redeem(
+            permit, audience=permit.audience, dispatch_payload=b"{}", state_provider=unavailable
+        )
+    assert store.redemption_count(permit.permit_id) == 0
+    assert not store.pending_outbox()
+
+
+def test_outbox_completion_is_idempotent_but_conflicts_fail_closed(tmp_path: Path) -> None:
+    store = SqlitePermitStore(tmp_path / "effects.db", clock=lambda: "2026-08-19T10:00:10Z")
     permit = _permit()
     store.register(permit)
     outbox_id = _redeem(store, permit)

@@ -12,7 +12,9 @@ from veridian.assurance import encode_profile_v1, sha256_digest
 from veridian.assurance._canonical import require_digest, require_string
 from veridian.assurance._model import parse_utc_second
 
+from ._attestation import _check_permit_freshness
 from ._errors import PermitError, PermitReplayError
+from ._freshness import Clock, StateProvider, system_clock
 from ._permit import ExecutionPermitV1
 
 _SCHEMA_VERSION = 3
@@ -50,7 +52,9 @@ class SqlitePermitStore:
     single-use transition durable and concurrency-safe.
     """
 
-    def __init__(self, database: str | Path, *, busy_timeout_ms: int = 30_000) -> None:
+    def __init__(
+        self, database: str | Path, *, busy_timeout_ms: int = 30_000, clock: Clock = system_clock
+    ) -> None:
         if isinstance(database, Path):
             database = str(database)
         if not database or database == ":memory:":
@@ -59,6 +63,7 @@ class SqlitePermitStore:
             raise PermitError("busy_timeout_ms must be positive")
         self._database = database
         self._busy_timeout_ms = busy_timeout_ms
+        self._clock = clock
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -219,36 +224,38 @@ class SqlitePermitStore:
         permit: ExecutionPermitV1,
         *,
         audience: str,
-        current_state_digest: str,
-        current_policy_digest: str,
         dispatch_payload: bytes,
-        redeemed_at: str,
+        state_provider: StateProvider,
     ) -> OutboxRecord:
         """Atomically consume a permit and create its one durable dispatch intent."""
 
+        record, _ = self._consume_or_recover(
+            permit,
+            audience=audience,
+            dispatch_payload=dispatch_payload,
+            state_provider=state_provider,
+        )
+        return record
+
+    def _consume_or_recover(
+        self,
+        permit: ExecutionPermitV1,
+        *,
+        audience: str,
+        dispatch_payload: bytes,
+        state_provider: StateProvider,
+    ) -> tuple[OutboxRecord, bool]:
+        """Return the outbox and whether this transaction created it."""
         if not isinstance(permit, ExecutionPermitV1):
             raise PermitError("redeem requires an ExecutionPermitV1")
         try:
             audience = require_string(audience, "audience")
-            current_state_digest = require_digest(current_state_digest, "current_state_digest")
-            current_policy_digest = require_digest(current_policy_digest, "current_policy_digest")
-            now = parse_utc_second(redeemed_at, "redeemed_at")
         except Exception as exc:
             raise PermitError(str(exc)) from exc
         if not isinstance(dispatch_payload, bytes) or not dispatch_payload:
             raise PermitError("dispatch_payload must be non-empty bytes")
         if audience != permit.audience:
             raise PermitError("permit audience does not match this executor")
-        if current_state_digest != permit.state_digest:
-            raise PermitError("current state does not match permit state")
-        if current_policy_digest != permit.policy_digest:
-            raise PermitError("current policy does not match permit policy")
-        start = parse_utc_second(permit.not_before, "permit.not_before")
-        end = parse_utc_second(permit.expires_at, "permit.expires_at")
-        if now < start:
-            raise PermitError("permit is not yet valid")
-        if now >= end:
-            raise PermitError("permit has expired")
 
         payload_digest = sha256_digest(dispatch_payload)
         redemption_digest = sha256_digest(
@@ -257,8 +264,8 @@ class SqlitePermitStore:
                     "schema_id": "veridian.permit-redemption.v1",
                     "permit_digest": permit.digest,
                     "audience": audience,
-                    "state_digest": current_state_digest,
-                    "policy_digest": current_policy_digest,
+                    "state_digest": permit.state_digest,
+                    "policy_digest": permit.policy_digest,
                     "payload_digest": payload_digest,
                     "idempotency_key": permit.idempotency_key,
                 }
@@ -296,8 +303,21 @@ class SqlitePermitStore:
                 if outbox_row is None:
                     raise PermitError("redeemed permit is missing its durable outbox")
                 record = self._outbox_record(outbox_row)
+                if (
+                    record.permit_id != permit.permit_id
+                    or record.idempotency_key != permit.idempotency_key
+                    or record.payload_digest != payload_digest
+                    or record.dispatch_payload != dispatch_payload
+                ):
+                    raise PermitError("stored outbox does not match the authorized dispatch")
                 connection.commit()
-                return record
+                return record, False
+            try:
+                state_digest, policy_digest = state_provider(permit)
+                redeemed_at = self._clock()
+            except Exception as exc:
+                raise PermitError("trusted freshness data is unavailable") from exc
+            _check_permit_freshness(permit, state_digest, policy_digest, redeemed_at)
             updated = connection.execute(
                 """
                 UPDATE permits
@@ -330,7 +350,7 @@ class SqlitePermitStore:
                 raise PermitError("outbox insert did not become visible")
             record = self._outbox_record(outbox_row)
             connection.commit()
-            return record
+            return record, True
         except (PermitError, PermitReplayError):
             connection.rollback()
             raise

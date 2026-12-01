@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import ClassVar, Literal, Protocol, runtime_checkable
 
 from veridian.assurance import (
     ActionSemanticsV1,
@@ -15,11 +15,12 @@ from veridian.assurance._canonical import require_digest, require_string
 from veridian.assurance._model import parse_utc_second
 
 from ._attestation import (
+    _verify_permit_binding,
     sign_effect_receipt,
     verify_effect_receipt,
-    verify_execution_permit,
 )
 from ._errors import EffectExecutionError, EffectValidationError
+from ._freshness import StateProvider
 from ._permit import ExecutionPermitV1
 from ._receipt import EffectReceiptType, EffectReceiptV1
 from ._store import OutboxRecord, OutboxStatus, SqlitePermitStore
@@ -87,6 +88,13 @@ class EffectAdapter(Protocol):
     def dispatch(self, request: DispatchRequest) -> DispatchResult: ...
 
 
+@runtime_checkable
+class RecoverableEffectAdapter(EffectAdapter, Protocol):
+    """Read a result for the exact request without creating an effect."""
+
+    def lookup(self, request: DispatchRequest) -> DispatchResult | None: ...
+
+
 @dataclass(frozen=True)
 class ExecutionOutcome:
     """Authenticated result returned by the trusted executor."""
@@ -97,6 +105,16 @@ class ExecutionOutcome:
     receipt_envelope: bytes
     verified_permit_key_ids: tuple[str, ...]
     replayed: bool
+
+
+@dataclass(frozen=True)
+class UnresolvedExecution:
+    """A durable dispatch intent whose outcome is not yet known."""
+
+    status: ClassVar[Literal["unknown"]] = "unknown"
+    permit: ExecutionPermitV1
+    outbox: OutboxRecord
+    verified_permit_key_ids: tuple[str, ...]
 
 
 class TrustedExecutor:
@@ -111,6 +129,7 @@ class TrustedExecutor:
         receipt_keys: VerificationKeyProvider,
         receipt_signer: Signer,
         adapter: EffectAdapter,
+        state_provider: StateProvider,
     ) -> None:
         try:
             self._audience = require_string(audience, "audience")
@@ -128,6 +147,7 @@ class TrustedExecutor:
         self._receipt_keys = receipt_keys
         self._receipt_signer = receipt_signer
         self._adapter = adapter
+        self._state_provider = state_provider
 
     @staticmethod
     def _effect_id(permit: ExecutionPermitV1) -> str:
@@ -178,30 +198,22 @@ class TrustedExecutor:
         *,
         signed_permit: bytes,
         semantics: ActionSemanticsV1,
-        current_state_digest: str,
-        current_policy_digest: str,
-        executed_at: str,
-    ) -> ExecutionOutcome:
-        """Execute only a trusted, current, exact permit; recover exact retries."""
+    ) -> ExecutionOutcome | UnresolvedExecution:
+        """Redeem a fresh permit or recover its exact, already-redeemed intent."""
 
-        verified = verify_execution_permit(
+        verified = _verify_permit_binding(
             signed_permit,
             keys=self._permit_keys,
             semantics=semantics,
             expected_audience=self._audience,
-            current_state_digest=current_state_digest,
-            current_policy_digest=current_policy_digest,
-            verified_at=executed_at,
         )
         permit = verified.permit
         self._store.register(permit)
-        outbox = self._store.redeem(
+        outbox, created = self._store._consume_or_recover(
             permit,
             audience=self._audience,
-            current_state_digest=current_state_digest,
-            current_policy_digest=current_policy_digest,
             dispatch_payload=semantics.to_bytes(),
-            redeemed_at=executed_at,
+            state_provider=self._state_provider,
         )
         if outbox.status is OutboxStatus.DISPATCHED:
             return self._replay_outcome(
@@ -218,12 +230,20 @@ class TrustedExecutor:
             semantic_digest=permit.semantic_digest,
             permit_digest=permit.digest,
         )
+        operation = "dispatch" if created else "lookup"
         try:
-            result = self._adapter.dispatch(request)
+            if created:
+                result: DispatchResult | None = self._adapter.dispatch(request)
+            elif isinstance(self._adapter, RecoverableEffectAdapter):
+                result = self._adapter.lookup(request)
+            else:
+                result = None
         except Exception as exc:
             raise EffectExecutionError(
-                f"adapter dispatch failed for durable outbox {outbox.outbox_id}: {exc}"
+                f"adapter {operation} failed for durable outbox {outbox.outbox_id}: {exc}"
             ) from exc
+        if result is None and not created:
+            return UnresolvedExecution(permit, outbox, verified.verified_key_ids)
         if not isinstance(result, DispatchResult):
             raise EffectExecutionError("effect adapter returned a non-DispatchResult")
         receipt = EffectReceiptV1(
@@ -254,5 +274,5 @@ class TrustedExecutor:
             receipt=receipt,
             receipt_envelope=receipt_envelope,
             verified_permit_key_ids=verified.verified_key_ids,
-            replayed=False,
+            replayed=not created,
         )

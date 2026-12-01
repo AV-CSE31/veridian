@@ -362,17 +362,10 @@ non-zero-residual-risk statement. See
 - `quote_match`: match quoted evidence, with PDF behind the `pdf` extra
 - `composite`: require multiple checks
 - `any_of`: pass when at least one check passes
-- `repo_guard`: check working-tree changes for unexpected paths and common secret patterns
-
-## Known Limitations
-
-| ID | Area | Current boundary |
-| --- | --- | --- |
-| D1 | Proof and permit | Offline proof verification and permit issuance bind the snapshot digest differently. |
-| D2 | Recovery | Receipt recovery still depends on the original permit remaining fresh. |
-| D3, D5 | Freshness | Execution depends on the caller supplying trustworthy time, state, and policy values. |
-| D4 | Revocation | Revocation applies only to permits registered with the store before redemption. |
-| D7 | Repository guard | The verifier has limited coverage of repository changes and file contents. |
+- `repo_guard`: check committed, staged, and working-tree changes for unexpected
+  paths and common secret patterns. Set `base_ref` to the trusted starting
+  commit for the task. The default is `origin/main` when available and `HEAD`
+  otherwise. Files must be UTF-8 and fit within `max_scan_bytes`.
 
 ## Current Boundaries
 
@@ -382,6 +375,13 @@ connector or OS-level verifier sandbox. `IsolatedVerifierRunner` is a bounded
 subprocess protocol, not a security sandbox. The SQLite permit/outbox reference
 is single-host and exactly-once economic effects still require the downstream
 adapter to honor the supplied idempotency key.
+
+Permit issuance requires the exact verification snapshot used by the decision.
+Configure the SQLite store with a trusted clock and the executor with a trusted
+state provider. They are read when starting a new execution. Recovery returns
+the stored receipt or obtains the result through an adapter's read-only lookup.
+If lookup is unavailable or has no result, recovery returns `UnresolvedExecution`
+and leaves the durable intent pending.
 
 The library cannot protect against compromised trusted signers, credential
 executors, authoritative evidence producers or independent anchors. Operators

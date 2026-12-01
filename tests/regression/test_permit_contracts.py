@@ -7,7 +7,12 @@ from types import ModuleType
 
 import pytest
 
-from veridian.assurance import AuthorizationEnvelope, DecisionPayloadV1, verify_proof_bundle
+from veridian.assurance import (
+    AuthorizationEnvelope,
+    DecisionPayloadV1,
+    VerificationSnapshotV1,
+    verify_proof_bundle,
+)
 from veridian.effects import (
     EffectExecutionError,
     EffectReceiptType,
@@ -15,6 +20,7 @@ from veridian.effects import (
     PermitError,
     SqlitePermitStore,
     TrustedExecutor,
+    UnresolvedExecution,
     sign_execution_permit,
 )
 
@@ -33,17 +39,11 @@ def _load_test_fixtures(relative_path: str) -> ModuleType:
 _proof_fixtures = _load_test_fixtures("assurance/test_attestation_contract.py")
 _executor_fixtures = _load_test_fixtures("effects/test_trusted_executor_e2e.py")
 
-_FIRST_EXECUTION = "2026-08-19T10:00:10Z"
 _RETRY = "2026-08-19T10:00:11Z"
 _AFTER_EXPIRY = "2026-08-19T10:02:01Z"
 _ROTATED_DIGEST = "sha256:" + "6" * 64
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PermitError,
-    reason="D1: a proof-verified decision binds a different snapshot digest",
-)
 def test_proof_verified_decision_can_issue_a_permit() -> None:
     bundle, keys = _proof_fixtures._proof()
     assert verify_proof_bundle(bundle, keys).valid
@@ -52,6 +52,7 @@ def test_proof_verified_decision_can_issue_a_permit() -> None:
     permit = ExecutionPermitV1.issue(
         authorization=AuthorizationEnvelope.from_bytes(bundle.authorization_envelope_bytes),
         decision=decision,
+        snapshot=VerificationSnapshotV1.from_bytes(bundle.snapshot_bytes),
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -72,11 +73,6 @@ def test_proof_verified_decision_can_issue_a_permit() -> None:
     ),
     ids=("permit-expired", "state-changed", "policy-changed"),
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=PermitError,
-    reason="D2: freshness checks reject recovery of a committed effect",
-)
 def test_committed_effect_receipt_is_recoverable(
     tmp_path: Path, retry_at: str, new_state: str | None, new_policy: str | None
 ) -> None:
@@ -89,22 +85,25 @@ def test_committed_effect_receipt_is_recoverable(
         _executor_fixtures._executor(path, rail, signer).execute(
             signed_permit=signed_permit,
             semantics=semantics,
-            current_state_digest=permit.state_digest,
-            current_policy_digest=permit.policy_digest,
-            executed_at=_FIRST_EXECUTION,
         )
     assert rail.economic_effects == 1
     assert len(SqlitePermitStore(path).pending_outbox()) == 1
 
-    recovered = _executor_fixtures._executor(path, rail, signer).execute(
+    clock = _executor_fixtures.FakeClock(retry_at)
+    state = _executor_fixtures.FakeState(
+        new_state or permit.state_digest, new_policy or permit.policy_digest
+    )
+    recovered = _executor_fixtures._executor(
+        path, rail, signer, clock=clock, state_provider=state
+    ).execute(
         signed_permit=signed_permit,
         semantics=semantics,
-        current_state_digest=new_state or permit.state_digest,
-        current_policy_digest=new_policy or permit.policy_digest,
-        executed_at=retry_at,
     )
 
+    assert not isinstance(recovered, UnresolvedExecution)
     assert recovered.receipt.receipt_type is EffectReceiptType.COMMITTED
+    assert clock.reads == state.reads == 0
+    assert rail.attempts == 1
     assert rail.economic_effects == 1
     assert SqlitePermitStore(path).pending_outbox() == ()
 
@@ -112,18 +111,43 @@ def test_committed_effect_receipt_is_recoverable(
 def test_expired_permit_cannot_start_a_new_effect(tmp_path: Path) -> None:
     semantics, permit, signer = _executor_fixtures._authorized_action()
     rail = _executor_fixtures.IdempotentBankRail()
-    executor = _executor_fixtures._executor(tmp_path / "effects.db", rail, signer)
+    clock = _executor_fixtures.FakeClock(_AFTER_EXPIRY)
+    executor = _executor_fixtures._executor(tmp_path / "effects.db", rail, signer, clock=clock)
 
     with pytest.raises(PermitError, match="expired"):
         executor.execute(
             signed_permit=sign_execution_permit(permit, signer),
             semantics=semantics,
-            current_state_digest=permit.state_digest,
-            current_policy_digest=permit.policy_digest,
-            executed_at=_AFTER_EXPIRY,
         )
 
     assert rail.attempts == 0
+    assert clock.reads == 1
+
+
+def test_pending_effect_without_lookup_remains_unresolved(tmp_path: Path) -> None:
+    semantics, permit, signer = _executor_fixtures._authorized_action()
+    signed = sign_execution_permit(permit, signer)
+    rail = _executor_fixtures.IdempotentBankRail(crash_once_after_commit=True)
+
+    class DispatchOnly:
+        adapter_id = rail.adapter_id
+        dispatch = staticmethod(rail.dispatch)
+
+    path = tmp_path / "effects.db"
+    with pytest.raises(EffectExecutionError, match="adapter dispatch failed"):
+        _executor_fixtures._executor(path, DispatchOnly(), signer).execute(
+            signed_permit=signed, semantics=semantics
+        )
+
+    clock = _executor_fixtures.FakeClock(_AFTER_EXPIRY)
+    outcome = _executor_fixtures._executor(path, DispatchOnly(), signer, clock=clock).execute(
+        signed_permit=signed, semantics=semantics
+    )
+
+    assert isinstance(outcome, UnresolvedExecution)
+    assert clock.reads == 0
+    assert rail.attempts == 1
+    assert SqlitePermitStore(path).pending_outbox() == (outcome.outbox,)
 
 
 def test_revocation_before_registration_persists(tmp_path: Path) -> None:
@@ -139,28 +163,9 @@ def test_revocation_before_registration_persists(tmp_path: Path) -> None:
         SqlitePermitStore(path).register(permit)
 
 
-@pytest.mark.parametrize(
-    "parameter",
-    (
-        pytest.param(
-            "executed_at",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="D3: time is a caller argument"
-            ),
-        ),
-        pytest.param(
-            "current_state_digest",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="D5: state is a caller argument"
-            ),
-        ),
-        pytest.param(
-            "current_policy_digest",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="D5: policy is a caller argument"
-            ),
-        ),
-    ),
-)
-def test_execution_freshness_is_not_a_caller_parameter(parameter: str) -> None:
-    assert parameter not in inspect.signature(TrustedExecutor.execute).parameters
+def test_execution_accepts_only_the_signed_permit_and_action() -> None:
+    assert tuple(inspect.signature(TrustedExecutor.execute).parameters) == (
+        "self",
+        "signed_permit",
+        "semantics",
+    )

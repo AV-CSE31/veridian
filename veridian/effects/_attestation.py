@@ -61,13 +61,26 @@ def verify_execution_permit(
 ) -> VerifiedExecutionPermit:
     """Verify a signed permit and all volatile executor-side bindings."""
 
+    verified = _verify_permit_binding(
+        envelope, keys=keys, semantics=semantics, expected_audience=expected_audience
+    )
+    _check_permit_freshness(
+        verified.permit, current_state_digest, current_policy_digest, verified_at
+    )
+    return verified
+
+
+def _verify_permit_binding(
+    envelope: bytes,
+    *,
+    keys: VerificationKeyProvider,
+    semantics: ActionSemanticsV1,
+    expected_audience: str,
+) -> VerifiedExecutionPermit:
     if not isinstance(semantics, ActionSemanticsV1):
         raise PermitError("execution permit requires ActionSemanticsV1")
     try:
         expected_audience = require_string(expected_audience, "expected_audience")
-        current_state_digest = require_digest(current_state_digest, "current_state_digest")
-        current_policy_digest = require_digest(current_policy_digest, "current_policy_digest")
-        now = parse_utc_second(verified_at, "verified_at")
         verified = verify_attestation(
             envelope,
             expected_payload_type=EXECUTION_PERMIT_PAYLOAD_TYPE,
@@ -85,6 +98,21 @@ def verify_execution_permit(
         raise PermitError("permit semantic digest does not match the exact action")
     if permit.audience != expected_audience:
         raise PermitError("permit audience does not match this executor")
+    return VerifiedExecutionPermit(permit, verified.verified_key_ids)
+
+
+def _check_permit_freshness(
+    permit: ExecutionPermitV1,
+    current_state_digest: str,
+    current_policy_digest: str,
+    verified_at: str,
+) -> None:
+    try:
+        current_state_digest = require_digest(current_state_digest, "current_state_digest")
+        current_policy_digest = require_digest(current_policy_digest, "current_policy_digest")
+        now = parse_utc_second(verified_at, "verified_at")
+    except AssuranceError as exc:
+        raise PermitError(str(exc)) from exc
     if permit.state_digest != current_state_digest:
         raise PermitError("permit state is stale")
     if permit.policy_digest != current_policy_digest:
@@ -95,7 +123,6 @@ def verify_execution_permit(
         raise PermitError("permit is not yet valid")
     if now >= end:
         raise PermitError("permit has expired")
-    return VerifiedExecutionPermit(permit, verified.verified_key_ids)
 
 
 def sign_effect_receipt(receipt: EffectReceiptV1, signer: Signer | None) -> bytes:

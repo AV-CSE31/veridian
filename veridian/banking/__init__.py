@@ -1,7 +1,7 @@
 """Industrial banking assurance reference pack."""
 
 from ._errors import BankingError, BankingPostconditionError, BankingValidationError
-from ._gate import BankingEvaluation, BankingGate, sign_bank_snapshot
+from ._gate import BANK_CONTRACT_BYTES, BankingEvaluation, BankingGate, sign_bank_snapshot
 from ._models import BankApprovalV1, BankControlSnapshotV1, BankPaymentIntentV1, BankPolicyV1
 from ._settlement import (
     BankJournalDirection,
@@ -15,6 +15,7 @@ from ._settlement import (
 from ._simulator import SyntheticRtgsAdapter
 
 __all__ = [
+    "BANK_CONTRACT_BYTES",
     "BankApprovalV1",
     "BankControlSnapshotV1",
     "BankJournalDirection",

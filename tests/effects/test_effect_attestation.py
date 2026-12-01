@@ -13,10 +13,12 @@ from veridian.assurance import (
     DecisionPayloadV1,
     Ed25519Signer,
     StaticKeyProvider,
+    VerificationSnapshotV1,
 )
 from veridian.effects import (
     EffectReceiptType,
     EffectReceiptV1,
+    EffectValidationError,
     ExecutionPermitV1,
     PermitError,
     sign_effect_receipt,
@@ -60,10 +62,17 @@ def _objects() -> tuple[ActionSemanticsV1, ExecutionPermitV1, Ed25519Signer]:
         evidence_ids=("ev_0123456789abcdef",),
         details={},
     )
+    snapshot = VerificationSnapshotV1(
+        authorization_envelope_digest=authorization.digest,
+        state_digest=authorization.state_digest,
+        evidence_ref_digests=(),
+        verifier_manifest_digests=(_MANIFEST,),
+        captured_at=authorization.not_before,
+    )
     decision = DecisionPayloadV1.decide(
         authorization_envelope_digest=authorization.digest,
         contract_digest=_CONTRACT,
-        snapshot_digest=_STATE,
+        snapshot_digest=snapshot.digest,
         clause_results=(clause,),
         policy_digests=(_POLICY,),
         verifier_manifest_digests=(_MANIFEST,),
@@ -71,6 +80,7 @@ def _objects() -> tuple[ActionSemanticsV1, ExecutionPermitV1, Ed25519Signer]:
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=decision,
+        snapshot=snapshot,
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -154,3 +164,38 @@ def test_effect_receipt_attestation_round_trips_exact_statement() -> None:
 
     assert verified.receipt == receipt
     assert verified.verified_key_ids == ("permit-key-2026-08",)
+
+    with pytest.raises(EffectValidationError, match="attestation"):
+        sign_effect_receipt(receipt, None)
+    with pytest.raises(EffectValidationError, match="attestation"):
+        verify_effect_receipt(b"{}", keys=StaticKeyProvider.from_signers(signer))
+
+
+def test_permits_require_an_explicit_signer() -> None:
+    _, permit, _ = _objects()
+    with pytest.raises(PermitError, match="attestation"):
+        sign_execution_permit(permit, None)
+
+
+@pytest.mark.parametrize(
+    ("audience", "verified_at", "message"),
+    [
+        ("bank-executor:other", "2026-08-19T10:00:10Z", "audience"),
+        ("bank-executor:prod", "2026-08-19T10:00:00Z", "not yet valid"),
+        ("bank-executor:prod", "yesterday", "verified_at"),
+    ],
+)
+def test_offline_permit_validation_rejects_invalid_context(
+    audience: str, verified_at: str, message: str
+) -> None:
+    action, permit, signer = _objects()
+    with pytest.raises(PermitError, match=message):
+        verify_execution_permit(
+            sign_execution_permit(permit, signer),
+            keys=StaticKeyProvider.from_signers(signer),
+            semantics=action,
+            expected_audience=audience,
+            current_state_digest=_STATE,
+            current_policy_digest=_POLICY,
+            verified_at=verified_at,
+        )

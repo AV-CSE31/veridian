@@ -21,13 +21,17 @@ from ._executor import (
     DispatchResult,
     EffectAdapter,
     ExecutionOutcome,
+    RecoverableEffectAdapter,
     TrustedExecutor,
+    UnresolvedExecution,
 )
+from ._freshness import Clock, StateProvider
 from ._permit import ExecutionPermitV1
 from ._receipt import EffectReceiptType, EffectReceiptV1
 from ._store import OutboxRecord, OutboxStatus, SqlitePermitStore
 
 __all__ = [
+    "Clock",
     "DispatchRequest",
     "DispatchResult",
     "EffectAdapter",
@@ -46,8 +50,11 @@ __all__ = [
     "OutboxStatus",
     "PermitError",
     "PermitReplayError",
+    "RecoverableEffectAdapter",
     "SqlitePermitStore",
+    "StateProvider",
     "TrustedExecutor",
+    "UnresolvedExecution",
     "VerifiedEffectReceipt",
     "VerifiedExecutionPermit",
     "reduce_effects",
