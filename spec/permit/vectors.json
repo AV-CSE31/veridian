@@ -1,0 +1,140 @@
+{
+  "wire": {
+    "action": {
+      "text": "{\"action_type\":\"ledger.record\",\"parameters\":{\"maximum\":9007199254740991,\"minor_units\":1500},\"schema_id\":\"veridian.action-semantics.v1\",\"target\":\"caf\u00e9\"}",
+      "digest": "sha256:3e8dd84bc94e4fafb254c468956d129f616a06192580235f2eadbf7df78f7818"
+    },
+    "authorization": {
+      "text": "{\"audience\":\"test:executor\",\"delegation_chain\":[],\"expires_at\":\"2026-08-19T10:05:00Z\",\"nonce\":\"auth-nonce-00000001\",\"not_before\":\"2026-08-19T10:00:00Z\",\"policy_digest\":\"sha256:d89d4c9fadfda8e56358effcf1d4487eee90216b4115ae9bedd847670198c1b2\",\"principal_id\":\"test:requester\",\"purpose\":\"synthetic-verification\",\"schema_id\":\"veridian.authorization-envelope.v1\",\"semantic_digest\":\"sha256:3e8dd84bc94e4fafb254c468956d129f616a06192580235f2eadbf7df78f7818\",\"semantic_kind\":\"action\",\"state_digest\":\"sha256:0fd4f95899e905a660c7376d192863eff0c0bb1ecab604eb9ca7b8eac8a0539f\"}",
+      "digest": "sha256:bc608023ad71dd13acdf1b2dfd87fb0ea87d4e5f912451e253103162fecf2659"
+    },
+    "snapshot": {
+      "text": "{\"authorization_envelope_digest\":\"sha256:bc608023ad71dd13acdf1b2dfd87fb0ea87d4e5f912451e253103162fecf2659\",\"captured_at\":\"2026-08-19T10:00:01Z\",\"evidence_ref_digests\":[],\"schema_id\":\"veridian.verification-snapshot.v1\",\"state_digest\":\"sha256:0fd4f95899e905a660c7376d192863eff0c0bb1ecab604eb9ca7b8eac8a0539f\",\"verifier_manifest_digests\":[\"sha256:b49c90a064a9bb44e68778174d1cdd5aed35a56f40619e1646ef327c8a897e5e\"]}",
+      "digest": "sha256:15ab609724ea0776b13df534d6a61321d8ee636f6559e74b3b0b84acc9ff4817"
+    },
+    "decision": {
+      "text": "{\"algorithm_suite\":\"veridian.cjson-sha256.v1\",\"authorization_envelope_digest\":\"sha256:bc608023ad71dd13acdf1b2dfd87fb0ea87d4e5f912451e253103162fecf2659\",\"clause_results\":[{\"clause_id\":\"balance\",\"details\":{},\"evidence_ids\":[],\"reason_code\":\"BALANCED\",\"severity\":\"hard\",\"status\":\"satisfied\",\"verifier_manifest_digest\":\"sha256:b49c90a064a9bb44e68778174d1cdd5aed35a56f40619e1646ef327c8a897e5e\"}],\"contract_digest\":\"sha256:3d2e44fa6be48f164104530d5852a27a963451128a874226941e1ac1ea216311\",\"disposition\":\"allow\",\"hash_algorithm\":\"sha256\",\"obligations\":[],\"policy_digests\":[\"sha256:d89d4c9fadfda8e56358effcf1d4487eee90216b4115ae9bedd847670198c1b2\"],\"schema_id\":\"veridian.decision.v1\",\"snapshot_digest\":\"sha256:15ab609724ea0776b13df534d6a61321d8ee636f6559e74b3b0b84acc9ff4817\",\"verifier_manifest_digests\":[\"sha256:b49c90a064a9bb44e68778174d1cdd5aed35a56f40619e1646ef327c8a897e5e\"]}",
+      "digest": "sha256:41bbb7aba724deba85e85dcf75e55c3dee85507428f014f9aac2bc1adad0c327"
+    },
+    "permit": {
+      "text": "{\"algorithm_suite\":\"veridian.cjson-sha256.v1\",\"audience\":\"test:executor\",\"authorization_envelope_digest\":\"sha256:bc608023ad71dd13acdf1b2dfd87fb0ea87d4e5f912451e253103162fecf2659\",\"contract_digest\":\"sha256:3d2e44fa6be48f164104530d5852a27a963451128a874226941e1ac1ea216311\",\"decision_digest\":\"sha256:41bbb7aba724deba85e85dcf75e55c3dee85507428f014f9aac2bc1adad0c327\",\"expires_at\":\"2026-08-19T10:04:00Z\",\"idempotency_key\":\"vector-0001\",\"issued_at\":\"2026-08-19T10:00:02Z\",\"max_uses\":1,\"nonce\":\"permit-nonce-00000001\",\"not_before\":\"2026-08-19T10:00:02Z\",\"obligations\":[],\"permit_id\":\"permit-vector-0001\",\"policy_digest\":\"sha256:d89d4c9fadfda8e56358effcf1d4487eee90216b4115ae9bedd847670198c1b2\",\"principal_id\":\"test:requester\",\"purpose\":\"synthetic-verification\",\"schema_id\":\"veridian.execution-permit.v1\",\"semantic_digest\":\"sha256:3e8dd84bc94e4fafb254c468956d129f616a06192580235f2eadbf7df78f7818\",\"state_digest\":\"sha256:0fd4f95899e905a660c7376d192863eff0c0bb1ecab604eb9ca7b8eac8a0539f\"}",
+      "digest": "sha256:7165482badbfbab3bd3901bd4a3b3b957c8eea4d6970151514938af9298f723f"
+    },
+    "receipt": {
+      "text": "{\"authorization_envelope_digest\":\"sha256:bc608023ad71dd13acdf1b2dfd87fb0ea87d4e5f912451e253103162fecf2659\",\"effect_id\":\"effect-vector-0001\",\"external_reference_digest\":\"sha256:64a37929fb113e18daa6263a1fb1f90c51d262552efa5a50596f5f653ba955f8\",\"observed_at\":\"2026-08-19T10:00:04Z\",\"outbox_id\":\"outbox-vector-0001\",\"permit_digest\":\"sha256:7165482badbfbab3bd3901bd4a3b3b957c8eea4d6970151514938af9298f723f\",\"previous_receipt_digest\":null,\"producer_id\":\"test:rail\",\"receipt_id\":\"receipt-vector-0001\",\"receipt_type\":\"committed\",\"result_digest\":\"sha256:f6a214f7a5fcda0c2cee9660b7fc29f5649e3c68aad48e20e950137c98913a68\",\"schema_id\":\"veridian.effect-receipt.v1\",\"semantic_digest\":\"sha256:3e8dd84bc94e4fafb254c468956d129f616a06192580235f2eadbf7df78f7818\"}",
+      "digest": "sha256:0c6a0eb56ef39f7584a698bf9ff83ec6b176bc5dc5bf3c227543be087b9a1ab4"
+    }
+  },
+  "invalid_canonical": [
+    {
+      "text": "{\"target\":\"cafe\u0301\"}",
+      "reason": "NFC"
+    },
+    {
+      "text": "{\"cafe\u0301\":\"value\"}",
+      "reason": "NFC"
+    },
+    {
+      "text": "{\"count\":9007199254740992}",
+      "reason": "range"
+    }
+  ],
+  "algebra": [
+    {
+      "statuses": [],
+      "expected": "hold"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "satisfied"
+        ]
+      ],
+      "expected": "allow"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "unknown"
+        ]
+      ],
+      "expected": "hold"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "error"
+        ]
+      ],
+      "expected": "hold"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "violated"
+        ]
+      ],
+      "expected": "deny"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "unknown"
+        ],
+        [
+          "hard",
+          "violated"
+        ]
+      ],
+      "expected": "deny"
+    },
+    {
+      "statuses": [
+        [
+          "hard",
+          "satisfied"
+        ],
+        [
+          "soft",
+          "unknown"
+        ]
+      ],
+      "expected": "allow"
+    },
+    {
+      "statuses": [
+        [
+          "soft",
+          "error"
+        ]
+      ],
+      "expected": "allow"
+    }
+  ],
+  "ed25519": {
+    "public_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "message_hex": "",
+    "cases": [
+      {
+        "name": "rfc8032-empty-message",
+        "signature": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        "valid": true
+      },
+      {
+        "name": "noncanonical-scalar",
+        "signature": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
+        "valid": false
+      },
+      {
+        "name": "truncated",
+        "signature": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a10",
+        "valid": false
+      }
+    ]
+  }
+}

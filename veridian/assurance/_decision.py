@@ -120,7 +120,10 @@ class ClauseResultV1:
 
 def aggregate_disposition(results: Iterable[ClauseResultV1]) -> Disposition:
     """Aggregate clause results without allowing uncertainty to become permission."""
-    hard_statuses = [result.status for result in results if result.severity is ClauseSeverity.HARD]
+    clauses = tuple(results)
+    if not clauses:
+        return Disposition.HOLD
+    hard_statuses = [result.status for result in clauses if result.severity is ClauseSeverity.HARD]
     if ClauseStatus.VIOLATED in hard_statuses:
         return Disposition.DENY
     if ClauseStatus.UNKNOWN in hard_statuses or ClauseStatus.ERROR in hard_statuses:
