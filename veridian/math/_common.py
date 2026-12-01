@@ -5,7 +5,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Context, Decimal, DecimalException, localcontext
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DecimalException,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from enum import StrEnum
 
 from veridian.core.exceptions import VeridianError
@@ -19,14 +29,16 @@ _DECIMAL_CONTEXT = Context(
     rounding=ROUND_HALF_EVEN,
     Emin=-999_999_999,
     Emax=999_999_999,
+    traps=[InvalidOperation, DivisionByZero, Overflow],
 )
 
 
 @contextmanager
-def decimal_arithmetic() -> Iterator[None]:
-    """Use Veridian's fixed 50-digit, half-even arithmetic context."""
+def decimal_arithmetic(*, exact: bool = True) -> Iterator[None]:
+    """Use fixed 50-digit arithmetic, trapping inexact results by default."""
     try:
-        with localcontext(_DECIMAL_CONTEXT):
+        with localcontext(_DECIMAL_CONTEXT) as context:
+            context.traps[Inexact] = exact
             yield
     except DecimalException as exc:
         raise MathInputError(f"decimal arithmetic failed: {type(exc).__name__}") from exc
