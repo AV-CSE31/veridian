@@ -15,7 +15,7 @@ from veridian.assurance._model import parse_utc_second
 from ._errors import PermitError, PermitReplayError
 from ._permit import ExecutionPermitV1
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 class OutboxStatus(StrEnum):
@@ -81,6 +81,7 @@ class SqlitePermitStore:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS store_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -113,6 +114,11 @@ class SqlitePermitStore:
                 );
                 CREATE INDEX IF NOT EXISTS effect_outbox_pending
                     ON effect_outbox(status, created_at, outbox_id);
+                CREATE TABLE IF NOT EXISTS permit_tombstones (
+                    permit_id TEXT PRIMARY KEY,
+                    reason TEXT NOT NULL,
+                    revoked_at TEXT NOT NULL
+                );
                 """
             )
             connection.execute(
@@ -133,6 +139,8 @@ class SqlitePermitStore:
                     )
                 if "receipt_envelope" not in columns:
                     connection.execute("ALTER TABLE effect_outbox ADD COLUMN receipt_envelope BLOB")
+                row = ("2",)
+            if row is not None and row[0] == "2":
                 connection.execute(
                     "UPDATE store_metadata SET value = ? WHERE key = 'schema_version'",
                     (str(_SCHEMA_VERSION),),
@@ -140,6 +148,7 @@ class SqlitePermitStore:
                 row = (str(_SCHEMA_VERSION),)
             if row is None or row[0] != str(_SCHEMA_VERSION):
                 raise PermitError("unsupported permit-store schema version")
+            connection.commit()
         except sqlite3.Error as exc:
             raise PermitError(f"cannot initialize permit store: {exc}") from exc
         finally:
@@ -148,6 +157,16 @@ class SqlitePermitStore:
     @staticmethod
     def _begin(connection: sqlite3.Connection) -> None:
         connection.execute("BEGIN IMMEDIATE")
+
+    @staticmethod
+    def _check_tombstone(connection: sqlite3.Connection, permit_id: str) -> None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM permit_tombstones WHERE permit_id = ?", (permit_id,)
+            ).fetchone()
+            is not None
+        ):
+            raise PermitError("permit is revoked")
 
     def register(self, permit: ExecutionPermitV1) -> None:
         """Persist a validated permit payload; exact retries are idempotent."""
@@ -158,6 +177,7 @@ class SqlitePermitStore:
         connection = self._connect()
         try:
             self._begin(connection)
+            self._check_tombstone(connection, permit.permit_id)
             row = connection.execute(
                 "SELECT permit_digest, permit_bytes FROM permits WHERE permit_id = ?",
                 (permit.permit_id,),
@@ -254,6 +274,7 @@ class SqlitePermitStore:
         connection = self._connect()
         try:
             self._begin(connection)
+            self._check_tombstone(connection, permit.permit_id)
             row = connection.execute(
                 """
                 SELECT permit_digest, permit_bytes, status, redemption_digest
@@ -417,7 +438,18 @@ class SqlitePermitStore:
                 (permit_id,),
             ).fetchone()
             if row is None:
-                raise PermitError("permit is not registered")
+                connection.execute(
+                    "INSERT OR IGNORE INTO permit_tombstones VALUES (?, ?, ?)",
+                    (permit_id, reason, revoked_at),
+                )
+                tombstone = connection.execute(
+                    "SELECT reason, revoked_at FROM permit_tombstones WHERE permit_id = ?",
+                    (permit_id,),
+                ).fetchone()
+                if tombstone != (reason, revoked_at):
+                    raise PermitError("conflicting permit revocation")
+                connection.commit()
+                return
             if row[0] == "redeemed":
                 raise PermitError("redeemed permit cannot be revoked")
             if row[0] == "revoked":

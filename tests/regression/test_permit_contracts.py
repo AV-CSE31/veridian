@@ -126,11 +126,6 @@ def test_expired_permit_cannot_start_a_new_effect(tmp_path: Path) -> None:
     assert rail.attempts == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PermitError,
-    reason="D4: the store requires a registered permit before revocation",
-)
 def test_revocation_before_registration_persists(tmp_path: Path) -> None:
     _, permit, _ = _executor_fixtures._authorized_action()
     path = tmp_path / "effects.db"
