@@ -9,6 +9,7 @@ from veridian.assurance import (
     AuthorizationEnvelope,
     DecisionPayloadV1,
     Disposition,
+    VerificationSnapshotV1,
     decode_profile_v1,
     encode_profile_v1,
     sha256_digest,
@@ -92,7 +93,7 @@ class ExecutionPermitV1:
         if len(self.nonce) < 16:
             raise PermitError("nonce must contain at least 16 characters")
         object.__setattr__(self, "obligations", _strings(self.obligations, "obligations"))
-        if self.max_uses != 1:
+        if type(self.max_uses) is not int or self.max_uses != 1:
             raise PermitError("execution permits are single-use; max_uses must be 1")
         try:
             issued = parse_utc_second(self.issued_at, "issued_at")
@@ -109,6 +110,7 @@ class ExecutionPermitV1:
         *,
         authorization: AuthorizationEnvelope,
         decision: DecisionPayloadV1,
+        snapshot: VerificationSnapshotV1,
         permit_id: str,
         nonce: str,
         idempotency_key: str,
@@ -124,8 +126,16 @@ class ExecutionPermitV1:
             raise PermitError("execution permits require action semantics")
         if decision.authorization_envelope_digest != authorization.digest:
             raise PermitError("decision does not bind the exact authorization envelope")
-        if decision.snapshot_digest != authorization.state_digest:
-            raise PermitError("decision snapshot does not match authorization state")
+        if not isinstance(snapshot, VerificationSnapshotV1):
+            raise PermitError("permit issuance requires a verification snapshot")
+        if decision.snapshot_digest != snapshot.digest:
+            raise PermitError("decision does not bind the exact verification snapshot")
+        if (
+            snapshot.authorization_envelope_digest != authorization.digest
+            or snapshot.state_digest != authorization.state_digest
+            or snapshot.verifier_manifest_digests != decision.verifier_manifest_digests
+        ):
+            raise PermitError("verification snapshot does not match the authorization and decision")
         if authorization.policy_digest not in decision.policy_digests:
             raise PermitError("decision does not bind the authorization policy")
         try:
@@ -134,10 +144,11 @@ class ExecutionPermitV1:
             permit_issued = parse_utc_second(issued_at, "issued_at")
             permit_start = parse_utc_second(not_before, "not_before")
             permit_end = parse_utc_second(expires_at, "expires_at")
+            captured = parse_utc_second(snapshot.captured_at, "snapshot.captured_at")
         except Exception as exc:
             raise PermitError(str(exc)) from exc
         if not (
-            auth_start <= permit_issued < auth_end
+            auth_start <= captured <= permit_issued < auth_end
             and auth_start <= permit_start < permit_end <= auth_end
         ):
             raise PermitError("permit validity must be contained by authorization validity")
@@ -224,7 +235,7 @@ class ExecutionPermitV1:
         if payload["algorithm_suite"] != EXECUTION_PERMIT_SUITE:
             raise PermitError("unsupported execution permit algorithm suite")
         max_uses = payload["max_uses"]
-        if max_uses != 1:
+        if type(max_uses) is not int or max_uses != 1:
             raise PermitError("execution permits are single-use")
         return cls(
             permit_id=_string(payload["permit_id"], "permit_id"),
@@ -246,5 +257,5 @@ class ExecutionPermitV1:
             not_before=_string(payload["not_before"], "not_before"),
             expires_at=_string(payload["expires_at"], "expires_at"),
             obligations=_strings(payload["obligations"], "obligations"),
-            max_uses=max_uses,
+            max_uses=1,
         )

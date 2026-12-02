@@ -94,8 +94,39 @@ jobs:
           python -m pip check
       - name: Smoke-test installed interfaces
         run: |
-          python -c "import veridian, veridian.assurance, veridian.effects, veridian.math"
+          python -c "import veridian, veridian.assurance, veridian.effects, veridian.math, veridian.opa"
           veridian --help
+
+  permit-protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install verification tools
+        run: |
+          python -m pip install -e ".[dev]"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/opa" \
+            https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a  $RUNNER_TEMP/opa" | sha256sum -c -
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/opa"
+
+      - name: Check protocol model and mutations
+        run: python spec/permit/check_model.py --tlc "$RUNNER_TEMP/tla2tools.jar"
+
+      - name: Check vectors, OPA and crash boundaries
+        run: |
+          OPA_EXECUTABLE="$RUNNER_TEMP/opa" pytest tests/regression --tb=short
+          python benchmarks/agentropy_gate/exercise.py crash-matrix --opa "$RUNNER_TEMP/opa"
 
   composite-action-smoke:
     runs-on: ubuntu-latest

@@ -25,6 +25,14 @@ class EffectReceiptType(StrEnum):
     FAILED = "failed"
     COMPENSATED = "compensated"
 
+    @property
+    def is_terminal(self) -> bool:
+        return self in (
+            EffectReceiptType.COMMITTED,
+            EffectReceiptType.FAILED,
+            EffectReceiptType.COMPENSATED,
+        )
+
 
 def _string(value: object, field_name: str) -> str:
     try:

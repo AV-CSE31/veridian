@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
+from veridian.assurance import decode_profile_v1, encode_profile_v1
 from veridian.effects import (
     EffectEventType,
     EffectEventV1,
@@ -152,3 +155,57 @@ def test_authorization_binding_cannot_disappear_after_it_is_established() -> Non
 
     with pytest.raises(EffectValidationError, match="authorization envelope"):
         reduce_effects((proposed, authorized, failed_without_binding))
+
+
+def test_effect_event_round_trips_with_an_attested_receipt() -> None:
+    event = _event(
+        6, EffectEventType.COMMITTED, permit_id="permit_9001", receipt_digest=_RECEIPT_DIGEST
+    )
+    assert EffectEventV1.from_bytes(event.to_bytes()) == event
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"extra": True}, "field"),
+        ({"schema_id": "effect-event.v0"}, "schema"),
+        ({"event_type": "other"}, "event_type"),
+        ({"sequence": True}, "sequence"),
+        ({"sequence": -1}, "sequence"),
+        ({"details": []}, "details"),
+        ({"occurred_at": "yesterday"}, "occurred_at"),
+        ({"actor_id": ""}, "actor_id"),
+        ({"semantic_digest": "invalid"}, "semantic_digest"),
+        ({"authorization_envelope_digest": "invalid"}, "authorization_envelope_digest"),
+        ({"authorization_envelope_digest": None}, "authorization envelope"),
+        ({"permit_id": ""}, "permit_id"),
+        ({"permit_id": None}, "permit_id"),
+        ({"receipt_digest": None}, "receipt_digest"),
+        ({"event_type": "proposed"}, "PROPOSED"),
+    ],
+)
+def test_effect_event_reader_fails_closed(changes: dict[str, object], reason: str) -> None:
+    event = _event(
+        6, EffectEventType.COMMITTED, permit_id="permit_9001", receipt_digest=_RECEIPT_DIGEST
+    )
+    payload = decode_profile_v1(event.to_bytes()) | changes
+    with pytest.raises(EffectValidationError, match=reason):
+        EffectEventV1.from_bytes(encode_profile_v1(payload))
+
+
+@pytest.mark.parametrize("events", [(), (_event(0, EffectEventType.AUTHORIZED),)])
+def test_reducer_requires_a_proposal_before_other_events(events: tuple[EffectEventV1, ...]) -> None:
+    with pytest.raises(EffectValidationError, match="at least one|PROPOSED"):
+        reduce_effects(events)
+
+
+def test_reducer_rejects_a_permit_change_after_issuance() -> None:
+    proposed = _event(0, EffectEventType.PROPOSED, authorization_digest=None)
+    authorized = _event(1, EffectEventType.AUTHORIZED)
+    issued = _event(2, EffectEventType.PERMIT_ISSUED, permit_id="permit_9001")
+    redeemed = _event(3, EffectEventType.PERMIT_REDEEMED, permit_id="permit_9002")
+    with pytest.raises(EffectValidationError, match="permit_id changed"):
+        reduce_effects((proposed, authorized, issued, redeemed))
+    with pytest.raises(EffectValidationError, match="semantic_digest changed"):
+        reduce_effects((proposed, replace(authorized, semantic_digest=_RECEIPT_DIGEST)))
+    assert not reduce_effects((proposed, authorized, issued)).terminal

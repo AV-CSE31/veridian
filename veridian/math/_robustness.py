@@ -77,6 +77,8 @@ def _norm(delta: tuple[DeltaComponent, ...], norm: VectorNorm) -> Decimal:
         if norm is VectorNorm.L_INFINITY:
             return max(values)
         squared = sum((value * value for value in values), Decimal(0))
+    # Irrational roots are rounded half-even at the disclosed 50-digit precision.
+    with decimal_arithmetic(exact=False):
         return squared.sqrt()
 
 

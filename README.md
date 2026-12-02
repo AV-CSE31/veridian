@@ -10,9 +10,7 @@ Veridian is a Python library for enforcing a narrow boundary around agent work:
 an agent may propose an output or action, but deterministic checks decide whether
 it may be accepted or executed.
 
-For ordinary task completion, the rule is simple:
-
-> A task is not marked `DONE` unless an independent verifier passes.
+The task runner marks a task `DONE` after its configured verifier passes.
 
 For side effects, Veridian goes further. It binds the exact action, authorization
 context, policy and state snapshot into a signed single-use permit. A trusted
@@ -25,7 +23,8 @@ a durable outbox, and returns a signed effect receipt.
 - fail-closed `ALLOW` / `DENY` / `HOLD` decision algebra
 - canonical action, authorization, snapshot, evidence and transport models
 - Ed25519-signed portable proof bundles with offline verification
-- signed single-use execution permits, revocation and a transactional SQLite outbox
+- signed single-use execution permits and a transactional SQLite outbox, with
+  revocation and recovery described under [Current Boundaries](#current-boundaries)
 - OpenAI Responses, MCP, LangGraph, Pydantic AI profile and generic adapters
 - invariant, aggregate, perturbation, metamorphic, barrier, stability and trajectory math
 - synthetic banking and deployment/change-control verification packs
@@ -47,22 +46,22 @@ Agent proposal
 
 ## Install
 
+Install the source version described here from a full commit SHA.
+
 ```bash
-pip install veridian-ai
+pip install "veridian-ai @ git+https://github.com/AV-CSE31/veridian@<commit-sha>"
 ```
 
 The base install requires `cryptography`, `filelock`, and `jsonschema`.
 `cryptography` supplies exact-byte Ed25519 signing and verification; Veridian has
 no embedded fallback signing key.
 
-Optional extras:
+Optional extras include `llm` for LiteLLM, `http` for HTTP verification, `pdf`
+for PDF quote matching, `pydantic` for model validation, and `all` for the full
+set. Add the desired extras to the source install.
 
 ```bash
-pip install "veridian-ai[llm]"       # LiteLLM provider support
-pip install "veridian-ai[http]"      # HTTP verifier support
-pip install "veridian-ai[pdf]"       # PDF quote matching support
-pip install "veridian-ai[pydantic]"  # Pydantic model validation
-pip install "veridian-ai[all]"       # All runtime extras
+pip install "veridian-ai[http,pydantic] @ git+https://github.com/AV-CSE31/veridian@<commit-sha>"
 ```
 
 ## Release Status
@@ -72,7 +71,7 @@ Repository source and published release artifacts can differ. The version in
 page identify what is publicly installable. Pin a full commit SHA when using
 source-only Action or container capabilities.
 
-The `0.4.0` source line remains alpha software. Passing tests and finite
+This release candidate remains alpha software. Passing tests and finite
 benchmarks are evidence only for the disclosed cases, not proof of zero residual
 risk or a substitute for domain, security and cryptography review.
 
@@ -304,7 +303,9 @@ when history integrity matters.
 
 Every result includes stable status/reason codes, operands, a derivation,
 margin/bound, assumptions, evidence references and an available counterexample.
-Binary floating point is rejected in exact monetary paths. Sampled perturbations
+Binary floating point is rejected in exact monetary paths. Exact arithmetic raises
+`MathInputError` if a result would be inexact at 50 significant digits. L2 square
+roots use 50-digit, half-even rounding. Sampled perturbations
 and finite disturbances never become claims over an unexamined continuous or
 universal domain.
 
@@ -316,6 +317,23 @@ The synthetic packs are:
 - `repo_guard` plus the coding-agent demo: repository acceptance controls whose
   verdict evidence binds the observed changed paths and bytes with a stable
   `repo_state_digest`
+
+## OPA correctness contracts
+
+The Python SDK in `veridian.opa` evaluates a trusted Rego contract with a local
+OPA 1.x binary. `OpaContract.decide()` binds the exact action, trusted state, and
+host-authenticated evidence to a verification snapshot. The contract's `pre`
+rule returns `allow`, `deny`, or `hold`. The host can issue a permit from an
+ALLOW decision and its matching snapshot.
+
+The contract's `post` rule checks the observed result after the signed permit
+and receipt have been verified. `veridian verify-outcome` reports `verified`,
+`violated`, or `unresolved`. It exits 0 for verified results, 1 for violated or
+unresolved results, and 2 for invalid inputs or evaluator errors.
+
+See the [synthetic payment walkthrough](benchmarks/agentropy_gate/walkthrough.md)
+for a clean-install example and the [permit protocol](spec/permit/README.md) for
+the trust and recovery rules.
 
 ## Protocol and Telemetry Adapters
 
@@ -359,16 +377,30 @@ non-zero-residual-risk statement. See
 - `quote_match`: match quoted evidence, with PDF behind the `pdf` extra
 - `composite`: require multiple checks
 - `any_of`: pass when at least one check passes
-- `repo_guard`: block unexpected coding-agent diffs and obvious secret patterns
+- `repo_guard`: check committed, staged, and working-tree changes for unexpected
+  paths and common secret patterns. Set `base_ref` to the trusted starting
+  commit for the task. The verifier uses `origin/main` when `base_ref` is
+  omitted and fails closed if the checked-out history has no comparison base.
+  The digest binds changed paths, bytes, and file types and modes across the
+  checked layers. Files must be UTF-8 and fit within `max_scan_bytes`.
 
 ## Current Boundaries
 
-Veridian `0.4.0` does not provide a managed control plane, distributed ledger,
-hosted PR reviewer, general policy DSL, identity issuer, production RTGS
-connector or OS-level verifier sandbox. `IsolatedVerifierRunner` is a bounded
-subprocess protocol, not a security sandbox. The SQLite permit/outbox reference
-is single-host and exactly-once economic effects still require the downstream
-adapter to honor the supplied idempotency key.
+Veridian runs as a local verification library and single-host runtime.
+`IsolatedVerifierRunner` uses a bounded subprocess protocol. Use OS isolation
+when the verifier needs a security sandbox. Exactly-once economic effects
+require the downstream system to honor the supplied idempotency key.
+
+Permit issuance requires the exact verification snapshot used by the decision.
+Configure the SQLite store with a trusted clock and the executor with a trusted
+state provider. Veridian checks the permit window at redemption and before
+dispatch. Adapters must enforce the same deadline at the destination where the
+effect starts. Recovery returns a terminal receipt or queries a pending intent
+through read-only lookup. A provisional acknowledgment stays available until a
+terminal receipt supersedes it. If no receipt or lookup result is available,
+the executor returns `UnresolvedExecution` and keeps the intent pending.
+See the [permit API migration](RELEASING.md#permit-api-migration) for the changed
+Python signatures and SQLite upgrade.
 
 The library cannot protect against compromised trusted signers, credential
 executors, authoritative evidence producers or independent anchors. Operators
@@ -387,10 +419,11 @@ an externally validated 1.0 or universal safety proof.
 ## Development
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy veridian --strict
-uv run pytest --cov=veridian --cov-fail-under=85 -q
+uv sync --locked --extra dev --extra http --extra pdf --extra pydantic
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync mypy veridian --strict
+uv run --no-sync pytest --cov=veridian --cov-fail-under=85
 ```
 
 Protected local planning and research material is intentionally not part of the

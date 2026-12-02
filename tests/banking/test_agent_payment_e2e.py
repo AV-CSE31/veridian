@@ -7,10 +7,20 @@ from veridian.assurance import (
     AuthorizationEnvelope,
     Disposition,
     Ed25519Signer,
+    EvidenceRef,
+    EvidenceTrust,
+    ProofBundleV1,
+    ReceiptStatementV1,
     StaticKeyProvider,
+    VerifierExecutionMode,
+    VerifierManifestV1,
     encode_profile_v1,
+    sha256_digest,
+    sign_receipt,
+    verify_proof_bundle,
 )
 from veridian.banking import (
+    BANK_CONTRACT_BYTES,
     BankApprovalV1,
     BankControlSnapshotV1,
     BankingGate,
@@ -128,6 +138,33 @@ def test_usd_12_5m_agent_payment_is_verified_executed_once_and_reconciled(
         policy_digest=policy.digest,
     )
     evidence_signer = Ed25519Signer.from_private_bytes("bank-evidence-key", _EVIDENCE_SEED)
+    evidence = EvidenceRef(
+        evidence_id=snapshot.evidence_id,
+        schema_id="veridian.bank-control-snapshot.v1",
+        media_type="application/json",
+        producer_id=snapshot.producer_id,
+        observed_at=snapshot.observed_at,
+        valid_until=snapshot.valid_until,
+        trust=EvidenceTrust.AUTHORITATIVE,
+        tenant_id="tenant:synthetic-bank",
+        purpose=authorization.purpose,
+        access_class="restricted",
+        retention_class="test-fixture",
+        commitment_scheme="sha256",
+        commitment=snapshot.digest,
+    )
+    manifest = VerifierManifestV1(
+        verifier_id="bank.payment-controls",
+        semantic_version="1.0.0",
+        build_digest=sha256_digest(b"synthetic banking verifier build"),
+        config={"currency": "USD"},
+        input_schema_digest=sha256_digest(b"veridian.bank-control-snapshot.v1"),
+        output_schema_digest=sha256_digest(b"veridian.decision.v1"),
+        deterministic=True,
+        execution_mode=VerifierExecutionMode.TRUSTED_IN_PROCESS,
+        required_capabilities=(),
+        resource_limits={},
+    )
     evaluation = BankingGate.evaluate(
         intent=intent,
         authorization=authorization,
@@ -135,12 +172,40 @@ def test_usd_12_5m_agent_payment_is_verified_executed_once_and_reconciled(
         signed_snapshot=sign_bank_snapshot(snapshot, evidence_signer),
         evidence_keys=StaticKeyProvider.from_signers(evidence_signer),
         decision_at="2026-08-19T10:00:01Z",
+        evidence_ref=evidence,
+        verifier_manifest=manifest,
     )
     assert evaluation.decision.disposition is Disposition.ALLOW
+
+    statement = ReceiptStatementV1(
+        decision_digest=evaluation.decision.digest,
+        receipt_id="payment-decision-9001",
+        issued_at="2026-08-19T10:00:01Z",
+        sequence=0,
+        deployment_id="synthetic-banking-gate",
+        transport_binding_digest=proposed.transport.digest,
+        stream_id="synthetic-payment-decisions",
+        previous_receipt_digest=None,
+    )
+    decision_signer = Ed25519Signer.from_private_bytes("bank-decision-key", _EXECUTOR_SEED)
+    proof = ProofBundleV1(
+        semantic_bytes=proposed.semantics.to_bytes(),
+        authorization_envelope_bytes=authorization.to_bytes(),
+        contract_bytes=BANK_CONTRACT_BYTES,
+        snapshot_bytes=evaluation.verification_snapshot.to_bytes(),
+        transport_binding_bytes=proposed.transport.to_bytes(),
+        verifier_manifest_bytes=(manifest.to_bytes(),),
+        evidence_ref_bytes=(evidence.to_bytes(),),
+        decision_bytes=evaluation.decision.to_bytes(),
+        receipt_envelope_bytes=sign_receipt(statement, decision_signer),
+    )
+    verified_proof = verify_proof_bundle(proof, StaticKeyProvider.from_signers(decision_signer))
+    assert verified_proof.valid, verified_proof
 
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=evaluation.decision,
+        snapshot=evaluation.verification_snapshot,
         permit_id="permit-rtgs-0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-2026-0009001",
@@ -152,32 +217,28 @@ def test_usd_12_5m_agent_payment_is_verified_executed_once_and_reconciled(
     ledger_signer = Ed25519Signer.from_private_bytes("bank-ledger-key", _LEDGER_SEED)
     rail = SyntheticRtgsAdapter(
         settlement_signer=ledger_signer,
+        clock=lambda: "2026-08-19T10:00:14Z",
         observed_at="2026-08-19T10:00:14Z",
         starting_ledger_version=snapshot.ledger_version,
     )
     executor_keys = StaticKeyProvider.from_signers(executor_signer)
     executor = TrustedExecutor(
         audience="bank-executor:prod",
-        store=SqlitePermitStore(tmp_path / "effects.db"),
+        store=SqlitePermitStore(tmp_path / "effects.db", clock=lambda: "2026-08-19T10:00:10Z"),
         permit_keys=executor_keys,
         receipt_keys=executor_keys,
         receipt_signer=executor_signer,
         adapter=rail,
+        state_provider=lambda _: (snapshot.digest, policy.digest),
     )
 
     outcome = executor.execute(
         signed_permit=sign_execution_permit(permit, executor_signer),
         semantics=intent.to_action_semantics(),
-        current_state_digest=snapshot.digest,
-        current_policy_digest=policy.digest,
-        executed_at="2026-08-19T10:00:10Z",
     )
     replay = executor.execute(
         signed_permit=sign_execution_permit(permit, executor_signer),
         semantics=intent.to_action_semantics(),
-        current_state_digest=snapshot.digest,
-        current_policy_digest=policy.digest,
-        executed_at="2026-08-19T10:00:11Z",
     )
 
     effect_receipt = verify_effect_receipt(outcome.receipt_envelope, keys=executor_keys)

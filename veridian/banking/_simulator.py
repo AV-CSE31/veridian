@@ -7,7 +7,8 @@ import threading
 from veridian.assurance import Signer, sha256_digest
 from veridian.assurance._canonical import require_string
 from veridian.assurance._model import parse_utc_second
-from veridian.effects import DispatchRequest, DispatchResult, EffectReceiptType
+from veridian.effects import Clock, DispatchRequest, DispatchResult, EffectReceiptType
+from veridian.effects._freshness import system_clock
 
 from ._errors import BankingValidationError
 from ._models import BankPaymentIntentV1, _nonnegative_int
@@ -28,6 +29,7 @@ class SyntheticRtgsAdapter:
     """
 
     adapter_id = "veridian.synthetic-rtgs.v1"
+    enforces_permit_window = True
 
     def __init__(
         self,
@@ -35,6 +37,7 @@ class SyntheticRtgsAdapter:
         settlement_signer: Signer,
         observed_at: str,
         starting_ledger_version: int,
+        clock: Clock = system_clock,
         producer_id: str = "bank-ledger:synthetic-rtgs",
         fee_account_id: str = "account:fee-income-usd",
     ) -> None:
@@ -48,6 +51,7 @@ class SyntheticRtgsAdapter:
             raise BankingValidationError(str(exc)) from exc
         self._signer = settlement_signer
         self._observed_at = observed_at
+        self._clock = clock
         self._ledger_version = _nonnegative_int(starting_ledger_version, "starting_ledger_version")
         self._producer_id = producer_id
         self._fee_account_id = fee_account_id
@@ -135,6 +139,7 @@ class SyntheticRtgsAdapter:
                 external_reference_digest=reference_digest,
                 result_digest=receipt.digest,
             )
+            request.require_open(self._clock)
             self._entries[request.idempotency_key] = (fingerprint, result, envelope)
             self._ledger_version = after
             self._economic_effect_count += 1

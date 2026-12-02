@@ -12,18 +12,23 @@ from pathlib import Path
 from typing import Any
 
 from veridian.assurance import (
+    ActionSemanticsV1,
     AssuranceError,
     ProofBundleV1,
     StaticKeyProvider,
+    decode_profile_v1,
     verify_proof_bundle,
 )
 from veridian.core.atomic_io import atomic_write_json
 from veridian.core.exceptions import VeridianConfigError, VeridianError
 from veridian.core.task import Task, TaskResult
+from veridian.effects import verify_permit_binding
+from veridian.opa import OpaContract, OutcomeVerdict, _read_contract_document
 from veridian.verify.base import registry
 
 CLI_RESULT_SCHEMA_VERSION = "veridian-cli-result.v1"
 CLI_PROOF_RESULT_SCHEMA_VERSION = "veridian-cli-proof-verification.v1"
+CLI_OUTCOME_RESULT_SCHEMA_VERSION = "veridian-cli-outcome-verification.v1"
 
 
 def _json_object(raw: str, option: str) -> dict[str, Any]:
@@ -86,6 +91,31 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="optional machine-readable verification result path",
     )
+    verify_outcome = subparsers.add_parser(
+        "verify-outcome",
+        help="verify a signed effect observation against its original Rego contract",
+    )
+    verify_outcome.add_argument(
+        "--opa", type=Path, required=True, help="trusted local OPA executable"
+    )
+    verify_outcome.add_argument("--policy", type=Path, required=True, help="original Rego contract")
+    verify_outcome.add_argument("--action", type=Path, required=True, help="exact action bytes")
+    verify_outcome.add_argument("--state", type=Path, required=True, help="authorized state bytes")
+    verify_outcome.add_argument(
+        "--permit", type=Path, required=True, help="signed execution permit"
+    )
+    verify_outcome.add_argument("--audience", required=True, help="expected executor audience")
+    verify_outcome.add_argument(
+        "--permit-keys", type=Path, help="permit keys, defaulting to --keys"
+    )
+    verify_outcome.add_argument("--receipt", type=Path, required=True, help="signed effect receipt")
+    verify_outcome.add_argument("--result", type=Path, required=True, help="observed result bytes")
+    verify_outcome.add_argument(
+        "--keys", type=Path, required=True, help="receipt verification keys"
+    )
+    verify_outcome.add_argument(
+        "--output-path", type=Path, help="optional machine-readable result path"
+    )
     return parser
 
 
@@ -134,9 +164,14 @@ def _verify(args: argparse.Namespace) -> int:
     return 0 if verification.passed or args.no_fail_on_error else 1
 
 
-def _verification_keys(path: Path) -> StaticKeyProvider:
+def _verification_keys(path: Path, *, bounded: bool = False) -> StaticKeyProvider:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        document = (
+            _read_contract_document(path).decode("utf-8")
+            if bounded
+            else path.read_text(encoding="utf-8")
+        )
+        payload = json.loads(document)
     except OSError as exc:
         raise VeridianConfigError(f"cannot read verification keys: {exc}") from exc
     except (UnicodeError, json.JSONDecodeError) as exc:
@@ -224,6 +259,52 @@ def _verify_receipt(args: argparse.Namespace) -> int:
     return 0 if verification.valid else 1
 
 
+def _verify_outcome(args: argparse.Namespace) -> int:
+    try:
+        policy = _read_contract_document(args.policy)
+        action = ActionSemanticsV1.from_bytes(_read_contract_document(args.action))
+        keys = _verification_keys(args.keys, bounded=True)
+        permit = verify_permit_binding(
+            _read_contract_document(args.permit),
+            keys=keys
+            if args.permit_keys is None
+            else _verification_keys(args.permit_keys, bounded=True),
+            semantics=action,
+            expected_audience=args.audience,
+        ).permit
+        receipt = _read_contract_document(args.receipt)
+        state = decode_profile_v1(_read_contract_document(args.state))
+        result = _read_contract_document(args.result)
+        contract = OpaContract(args.opa, policy)
+        outcome = contract.verify_outcome(
+            action,
+            permit,
+            receipt,
+            keys,
+            state,
+            result,
+        )
+    except (OSError, VeridianError) as exc:
+        _emit_proof_result(
+            {
+                "schema_version": CLI_OUTCOME_RESULT_SCHEMA_VERSION,
+                "outcome": None,
+                "error": str(exc)[:500],
+            },
+            args.output_path,
+        )
+        return 2
+    _emit_proof_result(
+        {
+            "schema_version": CLI_OUTCOME_RESULT_SCHEMA_VERSION,
+            "outcome": outcome.value,
+            "error": None,
+        },
+        args.output_path,
+    )
+    return 0 if outcome is OutcomeVerdict.VERIFIED else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command and return a process exit status."""
     args = _parser().parse_args(argv)
@@ -231,6 +312,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _verify(args)
     if args.command == "verify-receipt":
         return _verify_receipt(args)
+    if args.command == "verify-outcome":
+        return _verify_outcome(args)
     raise VeridianConfigError(f"Unsupported command: {args.command}")
 
 

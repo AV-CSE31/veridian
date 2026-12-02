@@ -11,6 +11,9 @@ from veridian.assurance import (
     ClauseSeverity,
     ClauseStatus,
     DecisionPayloadV1,
+    VerificationSnapshotV1,
+    decode_profile_v1,
+    encode_profile_v1,
 )
 from veridian.effects import ExecutionPermitV1, PermitError
 
@@ -41,6 +44,16 @@ def _authorization() -> AuthorizationEnvelope:
     )
 
 
+def _verification_snapshot(authorization: AuthorizationEnvelope) -> VerificationSnapshotV1:
+    return VerificationSnapshotV1(
+        authorization_envelope_digest=authorization.digest,
+        state_digest=authorization.state_digest,
+        evidence_ref_digests=(),
+        verifier_manifest_digests=(_MANIFEST,),
+        captured_at=authorization.not_before,
+    )
+
+
 def _decision(
     authorization: AuthorizationEnvelope,
     status: ClauseStatus = ClauseStatus.SATISFIED,
@@ -57,7 +70,7 @@ def _decision(
     return DecisionPayloadV1.decide(
         authorization_envelope_digest=authorization.digest,
         contract_digest=_CONTRACT,
-        snapshot_digest=_SNAPSHOT,
+        snapshot_digest=_verification_snapshot(authorization).digest,
         clause_results=(clause,),
         policy_digests=(_POLICY,),
         verifier_manifest_digests=(_MANIFEST,),
@@ -71,6 +84,7 @@ def test_allow_decision_issues_exactly_bound_single_use_permit() -> None:
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=decision,
+        snapshot=_verification_snapshot(authorization),
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -101,6 +115,7 @@ def test_non_allow_decision_can_never_issue_permit(status: ClauseStatus) -> None
         ExecutionPermitV1.issue(
             authorization=authorization,
             decision=_decision(authorization, status),
+            snapshot=_verification_snapshot(authorization),
             permit_id="permit_0123456789abcdef",
             nonce="permit-nonce-0123456789abcdef",
             idempotency_key="payment-PAY-9001",
@@ -118,6 +133,7 @@ def test_permit_cannot_outlive_or_switch_the_exact_authorization() -> None:
         ExecutionPermitV1.issue(
             authorization=authorization,
             decision=decision,
+            snapshot=_verification_snapshot(authorization),
             permit_id="permit_0123456789abcdef",
             nonce="permit-nonce-0123456789abcdef",
             idempotency_key="payment-PAY-9001",
@@ -131,6 +147,7 @@ def test_permit_cannot_outlive_or_switch_the_exact_authorization() -> None:
         ExecutionPermitV1.issue(
             authorization=unrelated,
             decision=decision,
+            snapshot=_verification_snapshot(authorization),
             permit_id="permit_0123456789abcdef",
             nonce="permit-nonce-0123456789abcdef",
             idempotency_key="payment-PAY-9001",
@@ -145,6 +162,7 @@ def test_critical_permit_field_mutation_changes_identity() -> None:
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=_decision(authorization),
+        snapshot=_verification_snapshot(authorization),
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -155,3 +173,40 @@ def test_critical_permit_field_mutation_changes_identity() -> None:
 
     assert replace(permit, audience="bank-executor:staging").digest != permit.digest
     assert replace(permit, semantic_digest="sha256:" + "8" * 64).digest != permit.digest
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"extra": True}, "field"),
+        ({"schema_id": "effect-permit.v0"}, "schema"),
+        ({"algorithm_suite": "other"}, "algorithm"),
+        ({"max_uses": 2}, "single-use"),
+        ({"max_uses": True}, "single-use"),
+        ({"permit_id": ""}, "permit_id"),
+        ({"semantic_digest": "invalid"}, "semantic_digest"),
+        ({"obligations": "audit"}, "obligations"),
+        ({"nonce": "short"}, "nonce"),
+        ({"issued_at": "yesterday"}, "issued_at"),
+        ({"expires_at": "2026-08-19T10:00:01Z"}, "validity"),
+    ],
+)
+def test_permit_reader_rejects_invalid_exact_fields(
+    changes: dict[str, object], reason: str
+) -> None:
+    authorization = _authorization()
+    permit = ExecutionPermitV1.issue(
+        authorization=authorization,
+        decision=_decision(authorization),
+        snapshot=_verification_snapshot(authorization),
+        permit_id="permit_0123456789abcdef",
+        nonce="permit-nonce-0123456789abcdef",
+        idempotency_key="payment-PAY-9001",
+        issued_at="2026-08-19T10:00:01Z",
+        not_before="2026-08-19T10:00:01Z",
+        expires_at="2026-08-19T10:02:00Z",
+    )
+    with pytest.raises(PermitError, match=reason):
+        ExecutionPermitV1.from_bytes(
+            encode_profile_v1(decode_profile_v1(permit.to_bytes()) | changes)
+        )

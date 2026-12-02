@@ -47,6 +47,7 @@ from veridian.assurance import (
     DecisionPayloadV1,
     Ed25519Signer,
     StaticKeyProvider,
+    VerificationSnapshotV1,
 )
 from veridian.effects import (
     ExecutionPermitV1,
@@ -203,10 +204,17 @@ def _permit_fixture() -> tuple[ActionSemanticsV1, ExecutionPermitV1, Ed25519Sign
         evidence_ids=("ev_0123456789abcdef",),
         details={},
     )
+    snapshot = VerificationSnapshotV1(
+        authorization_envelope_digest=authorization.digest,
+        state_digest=authorization.state_digest,
+        evidence_ref_digests=(),
+        verifier_manifest_digests=(_MANIFEST,),
+        captured_at=authorization.not_before,
+    )
     decision = DecisionPayloadV1.decide(
         authorization_envelope_digest=authorization.digest,
         contract_digest=_CONTRACT,
-        snapshot_digest=_STATE,
+        snapshot_digest=snapshot.digest,
         clause_results=(clause,),
         policy_digests=(_POLICY,),
         verifier_manifest_digests=(_MANIFEST,),
@@ -214,6 +222,7 @@ def _permit_fixture() -> tuple[ActionSemanticsV1, ExecutionPermitV1, Ed25519Sign
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=decision,
+        snapshot=snapshot,
         permit_id="permit_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-9001",
@@ -234,10 +243,8 @@ def _redeem(
     return store.redeem(
         permit,
         audience="bank-executor:prod",
-        current_state_digest=_STATE,
-        current_policy_digest=_POLICY,
         dispatch_payload=payload,
-        redeemed_at="2026-08-19T10:00:10Z",
+        state_provider=lambda _: (_STATE, _POLICY),
     ).outbox_id
 
 
@@ -379,7 +386,7 @@ def _sqlite_concurrent_redemption(_seed: int, concurrency: int) -> ScenarioObser
     attempts = max(2, concurrency * 2)
     with tempfile.TemporaryDirectory(prefix="veridian-permit-race-") as directory:
         path = Path(directory) / "effects.db"
-        store = SqlitePermitStore(path)
+        store = SqlitePermitStore(path, clock=lambda: "2026-08-19T10:00:10Z")
         store.register(permit)
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
             outbox_ids = tuple(pool.map(lambda _: _redeem(store, permit), range(attempts)))
@@ -440,7 +447,7 @@ def _sqlite_crash_recovery(_seed: int, _concurrency: int) -> ScenarioObservation
 
         registered_path = root / "registered.db"
         _run_crash_worker(registered_path, "after_register")
-        registered = SqlitePermitStore(registered_path)
+        registered = SqlitePermitStore(registered_path, clock=lambda: "2026-08-19T10:00:10Z")
         if registered.redemption_count(permit.permit_id) != 0:
             raise AssertionError("registration-only crash consumed the permit")
         if registered.pending_outbox():
@@ -451,7 +458,7 @@ def _sqlite_crash_recovery(_seed: int, _concurrency: int) -> ScenarioObservation
 
         redeemed_path = root / "redeemed.db"
         _run_crash_worker(redeemed_path, "after_redeem")
-        redeemed = SqlitePermitStore(redeemed_path)
+        redeemed = SqlitePermitStore(redeemed_path, clock=lambda: "2026-08-19T10:00:10Z")
         if redeemed.redemption_count(permit.permit_id) != 1:
             raise AssertionError("committed redemption was not recovered after abrupt exit")
         if len(redeemed.pending_outbox()) != 1:
@@ -896,7 +903,7 @@ def run_benchmark(
 
 def _crash_worker(database: str, stage: str) -> None:
     _, permit, _ = _permit_fixture()
-    store = SqlitePermitStore(database)
+    store = SqlitePermitStore(database, clock=lambda: "2026-08-19T10:00:10Z")
     store.register(permit)
     if stage == "after_redeem":
         _redeem(store, permit)

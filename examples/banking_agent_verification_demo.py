@@ -278,6 +278,7 @@ def run_showcase(database: Path) -> dict[str, object]:
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=evaluation.decision,
+        snapshot=evaluation.verification_snapshot,
         permit_id="permit-rtgs-0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-PAY-2026-0009001",
@@ -290,31 +291,27 @@ def run_showcase(database: Path) -> dict[str, object]:
     executor_keys = StaticKeyProvider.from_signers(executor_signer)
     rail = SyntheticRtgsAdapter(
         settlement_signer=ledger_signer,
+        clock=lambda: "2026-08-19T10:00:14Z",
         observed_at="2026-08-19T10:00:14Z",
         starting_ledger_version=snapshot.ledger_version,
     )
     executor = TrustedExecutor(
         audience="bank-executor:prod",
-        store=SqlitePermitStore(database),
+        store=SqlitePermitStore(database, clock=lambda: "2026-08-19T10:00:10Z"),
         permit_keys=executor_keys,
         receipt_keys=executor_keys,
         receipt_signer=executor_signer,
         adapter=rail,
+        state_provider=lambda _: (snapshot.digest, policy.digest),
     )
     signed_permit = sign_execution_permit(permit, executor_signer)
     outcome = executor.execute(
         signed_permit=signed_permit,
         semantics=intent.to_action_semantics(),
-        current_state_digest=snapshot.digest,
-        current_policy_digest=policy.digest,
-        executed_at="2026-08-19T10:00:10Z",
     )
     retry = executor.execute(
         signed_permit=signed_permit,
         semantics=intent.to_action_semantics(),
-        current_state_digest=snapshot.digest,
-        current_policy_digest=policy.digest,
-        executed_at="2026-08-19T10:00:11Z",
     )
 
     verified_effect = verify_effect_receipt(outcome.receipt_envelope, keys=executor_keys)
@@ -346,9 +343,6 @@ def run_showcase(database: Path) -> dict[str, object]:
         executor.execute(
             signed_permit=signed_permit,
             semantics=tampered_intent.to_action_semantics(),
-            current_state_digest=snapshot.digest,
-            current_policy_digest=policy.digest,
-            executed_at="2026-08-19T10:00:12Z",
         )
     except PermitError as exc:
         executor_tamper_error = str(exc)

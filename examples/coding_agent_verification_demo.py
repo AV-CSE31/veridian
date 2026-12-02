@@ -52,6 +52,7 @@ def main() -> None:
 
 
 def _run_agent_claim(repo: Path, *, inject_secret: bool):
+    baseline = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
     _scripted_agent_fix(repo, inject_secret=inject_secret)
     contract = VerificationContract(
         contract_id="coding_agent_release_gate",
@@ -89,6 +90,7 @@ def _run_agent_claim(repo: Path, *, inject_secret: bool):
                 verifier_id="repo_guard",
                 verifier_config={
                     "repo_root": str(repo),
+                    "base_ref": baseline,
                     "allowed_paths": ["tiny_calc.py"],
                     "protected_paths": [".env", ".env.*", ".github/*", "secrets/*"],
                     "require_changes": True,

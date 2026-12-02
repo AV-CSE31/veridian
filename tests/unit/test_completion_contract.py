@@ -686,6 +686,7 @@ def test_repo_guard_allows_expected_diff_and_blocks_secret(tmp_path: Path) -> No
     (tmp_path / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
     _git(tmp_path, "add", "app.py")
     _git(tmp_path, "commit", "-m", "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
 
     (tmp_path / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
     allowed = RepoGuardVerifier(repo_root=str(tmp_path), allowed_paths=["app.py"])

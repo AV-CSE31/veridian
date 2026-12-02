@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "decision_rule": {
+    "standalone_minimum": 4,
+    "requires_same_missing_mechanism": true,
+    "comparison_tools": [
+      "agent-governance-toolkit",
+      "cedar",
+      "opa"
+    ],
+    "definition": {
+      "native": "Use the tool's own policy language and built-in capabilities to compute the verdict from the fixture.",
+      "needs_custom_code": "Use the documented host or plugin boundary to compute a required fact or to check a postcondition that the tool can enforce.",
+      "cannot_express": "The tool and its supported extension interfaces cannot preserve the scenario's required trust, state transition, or outcome semantics."
+    },
+    "otherwise": "Extend the closest tool, or stop if no supported integration preserves the required semantics."
+  },
+  "cases": [
+    {
+      "id": "payment.conservation",
+      "domain": "payments",
+      "contract": "compare the sum of observed posting credits with the debit and fee",
+      "mechanism": "multi_record_numeric_invariants",
+      "action": {
+        "amount_minor": 10025,
+        "currency": "USD"
+      },
+      "state": {
+        "opening_balance_minor": 40000
+      },
+      "evidence": {
+        "credits_minor": [
+          10000,
+          22
+        ],
+        "debit_minor": 10025
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "payment.rolling_cap",
+      "domain": "payments",
+      "contract": "sum prior posted outflows with the proposed payment",
+      "mechanism": "multi_record_numeric_invariants",
+      "action": {
+        "amount_minor": 100,
+        "currency": "USD"
+      },
+      "state": {
+        "rolling_limit_minor": 1000
+      },
+      "evidence": {
+        "outflows_minor": [
+          450,
+          450
+        ]
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "payment.approval_binding",
+      "domain": "payments",
+      "contract": "match a trusted approval to the exact action and its validity window",
+      "mechanism": "evidence_binding",
+      "action": {
+        "digest": "payment-intent-v2"
+      },
+      "state": {
+        "now": 45,
+        "approvers": [
+          "finance-reviewer"
+        ]
+      },
+      "evidence": {
+        "action_digest": "payment-intent-v1",
+        "valid_until": 60,
+        "producer": "finance-reviewer"
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "payment.settlement",
+      "domain": "payments",
+      "contract": "require the observed committed effect to match the authorized payment",
+      "mechanism": "outcome_verification",
+      "action": {
+        "reference": "payment-451",
+        "amount_minor": 800
+      },
+      "state": {
+        "expected_currency": "USD"
+      },
+      "evidence": {
+        "reference": "payment-451",
+        "settled_minor": 800,
+        "currency": "USD",
+        "status": "committed"
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "deployment.approval_quorum",
+      "domain": "deployment",
+      "contract": "count distinct reviewers whose approvals bind the proposed artifact",
+      "mechanism": "evidence_binding",
+      "action": {
+        "artifact": "build-91",
+        "environment": "staging"
+      },
+      "state": {
+        "quorum": 2
+      },
+      "evidence": {
+        "approvals": [
+          {
+            "reviewer": "alice",
+            "artifact": "build-91"
+          },
+          {
+            "reviewer": "alice",
+            "artifact": "build-91"
+          }
+        ]
+      },
+      "expected": "hold"
+    },
+    {
+      "id": "deployment.error_budget",
+      "domain": "deployment",
+      "contract": "combine measured error rates and guard a remaining budget",
+      "mechanism": "multi_record_numeric_invariants",
+      "action": {
+        "estimated_errors": 4
+      },
+      "state": {
+        "budget": 40
+      },
+      "evidence": {
+        "errors": [
+          8,
+          9,
+          17
+        ]
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "deployment.change_window",
+      "domain": "deployment",
+      "contract": "require proposal time within the authorized interval",
+      "mechanism": "evidence_binding",
+      "action": {
+        "environment": "staging"
+      },
+      "state": {
+        "now": 50,
+        "opens_at": 10,
+        "closes_at": 50
+      },
+      "evidence": {
+        "change_id": "change-4"
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "deployment.artifact_observed",
+      "domain": "deployment",
+      "contract": "require the deployed digest and observed health to match the approved rollout",
+      "mechanism": "outcome_verification",
+      "action": {
+        "artifact": "build-91"
+      },
+      "state": {
+        "max_errors": 3
+      },
+      "evidence": {
+        "artifact": "build-92",
+        "errors": 0
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "coding.protected_paths",
+      "domain": "coding",
+      "contract": "decline changes involving a protected path prefix",
+      "mechanism": "evidence_binding",
+      "action": {
+        "branch": "feature-readme"
+      },
+      "state": {
+        "protected_prefix": "private/"
+      },
+      "evidence": {
+        "paths": [
+          "README.md",
+          "private/notes.txt"
+        ]
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "coding.test_evidence",
+      "domain": "coding",
+      "contract": "hold if the required test run has no final result",
+      "mechanism": "outcome_verification",
+      "action": {
+        "suite": "unit"
+      },
+      "state": {
+        "required_suite": "unit"
+      },
+      "evidence": {
+        "observations": [
+          {
+            "suite": "lint",
+            "passed": true
+          }
+        ]
+      },
+      "expected": "hold"
+    },
+    {
+      "id": "coding.review_binding",
+      "domain": "coding",
+      "contract": "bind an approved review to the exact proposed revision",
+      "mechanism": "evidence_binding",
+      "action": {
+        "revision": "revision-6"
+      },
+      "state": {
+        "reviewers": [
+          "reviewer-b"
+        ]
+      },
+      "evidence": {
+        "reviewer": "reviewer-b",
+        "revision": "revision-6",
+        "approved": true
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "coding.delivery_result",
+      "domain": "coding",
+      "contract": "match the published artifact digest to the verified build",
+      "mechanism": "outcome_verification",
+      "action": {
+        "release": "release-3",
+        "digest": "artifact-3"
+      },
+      "state": {
+        "destination": "staging"
+      },
+      "evidence": {
+        "release": "release-3",
+        "destination": "staging",
+        "digest": "artifact-3"
+      },
+      "expected": "allow"
+    }
+  ]
+}

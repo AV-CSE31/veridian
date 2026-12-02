@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0a1"
 __author__ = "Veridian contributors"
 __license__ = "MIT"
 

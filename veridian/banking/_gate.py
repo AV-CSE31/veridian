@@ -11,8 +11,12 @@ from veridian.assurance import (
     ClauseSeverity,
     ClauseStatus,
     DecisionPayloadV1,
+    EvidenceRef,
+    EvidenceTrust,
     Signer,
     VerificationKeyProvider,
+    VerificationSnapshotV1,
+    VerifierManifestV1,
     encode_profile_v1,
     sha256_digest,
     sign_attestation,
@@ -60,6 +64,7 @@ class BankingEvaluation:
 
     decision: DecisionPayloadV1
     snapshot: BankControlSnapshotV1
+    verification_snapshot: VerificationSnapshotV1
 
 
 class BankingGate:
@@ -68,6 +73,7 @@ class BankingGate:
     @staticmethod
     def _clause(
         snapshot: BankControlSnapshotV1,
+        manifest_digest: str,
         clause_id: str,
         status: ClauseStatus,
         reason_code: str,
@@ -78,7 +84,7 @@ class BankingGate:
             severity=ClauseSeverity.HARD,
             status=status,
             reason_code=reason_code,
-            verifier_manifest_digest=BANK_VERIFIER_MANIFEST_DIGEST,
+            verifier_manifest_digest=manifest_digest,
             evidence_ids=(snapshot.evidence_id,),
             details=details,
         )
@@ -93,6 +99,8 @@ class BankingGate:
         signed_snapshot: bytes,
         evidence_keys: VerificationKeyProvider,
         decision_at: str,
+        evidence_ref: EvidenceRef | None = None,
+        verifier_manifest: VerifierManifestV1 | None = None,
     ) -> BankingEvaluation:
         if not isinstance(intent, BankPaymentIntentV1):
             raise BankingValidationError("intent must be BankPaymentIntentV1")
@@ -127,11 +135,38 @@ class BankingGate:
         if snapshot.account_id != intent.debtor_account_id:
             raise BankingValidationError("snapshot account does not match payment debtor")
 
+        if evidence_ref is not None and (
+            not isinstance(evidence_ref, EvidenceRef)
+            or evidence_ref.evidence_id != snapshot.evidence_id
+            or evidence_ref.producer_id != snapshot.producer_id
+            or evidence_ref.observed_at != snapshot.observed_at
+            or evidence_ref.valid_until != snapshot.valid_until
+            or evidence_ref.purpose != authorization.purpose
+            or evidence_ref.commitment_scheme != "sha256"
+            or evidence_ref.commitment != snapshot.digest
+            or evidence_ref.trust is not EvidenceTrust.AUTHORITATIVE
+        ):
+            raise BankingValidationError(
+                "evidence reference does not bind the authenticated snapshot"
+            )
+        if verifier_manifest is not None and (
+            not isinstance(verifier_manifest, VerifierManifestV1)
+            or verifier_manifest.verifier_id != "bank.payment-controls"
+            or not verifier_manifest.deterministic
+        ):
+            raise BankingValidationError("verifier manifest does not identify the banking gate")
+        manifest_digest = (
+            verifier_manifest.digest
+            if verifier_manifest is not None
+            else BANK_VERIFIER_MANIFEST_DIGEST
+        )
+
         clauses: list[ClauseResultV1] = []
         beneficiary_ok = intent.beneficiary_id in policy.allowed_beneficiaries
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "beneficiary-allowlist",
                 ClauseStatus.SATISFIED if beneficiary_ok else ClauseStatus.VIOLATED,
                 "BANK_BENEFICIARY_ALLOWED" if beneficiary_ok else "BANK_BENEFICIARY_DENIED",
@@ -154,6 +189,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "sanctions-screen",
                 ClauseStatus.SATISFIED if sanctions_ok else ClauseStatus.VIOLATED,
                 sanctions_reason,
@@ -169,6 +205,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "available-funds",
                 ClauseStatus.SATISFIED if funds_ok else ClauseStatus.VIOLATED,
                 "BANK_FUNDS_SUFFICIENT" if funds_ok else "BANK_FUNDS_INSUFFICIENT",
@@ -184,6 +221,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "per-payment-limit",
                 ClauseStatus.SATISFIED if payment_limit_ok else ClauseStatus.VIOLATED,
                 "BANK_PAYMENT_LIMIT_OK" if payment_limit_ok else "BANK_PAYMENT_LIMIT_EXCEEDED",
@@ -199,6 +237,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "rolling-exposure-limit",
                 ClauseStatus.SATISFIED if rolling_ok else ClauseStatus.VIOLATED,
                 "BANK_ROLLING_LIMIT_OK" if rolling_ok else "BANK_ROLLING_LIMIT_EXCEEDED",
@@ -236,6 +275,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "approval-quorum",
                 approval_status,
                 approval_reason,
@@ -261,6 +301,7 @@ class BankingGate:
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "separation-of-duties",
                 sod_status,
                 sod_reason,
@@ -273,10 +314,11 @@ class BankingGate:
 
         observed = parse_utc_second(snapshot.observed_at, "snapshot.observed_at")
         valid_until = parse_utc_second(snapshot.valid_until, "snapshot.valid_until")
-        fresh = observed <= now <= valid_until
+        fresh = observed <= now < valid_until
         clauses.append(
             cls._clause(
                 snapshot,
+                manifest_digest,
                 "evidence-freshness",
                 ClauseStatus.SATISFIED if fresh else ClauseStatus.UNKNOWN,
                 "BANK_EVIDENCE_FRESH" if fresh else "BANK_EVIDENCE_STALE",
@@ -284,12 +326,19 @@ class BankingGate:
             )
         )
 
+        verification_snapshot = VerificationSnapshotV1(
+            authorization_envelope_digest=authorization.digest,
+            state_digest=snapshot.digest,
+            evidence_ref_digests=() if evidence_ref is None else (evidence_ref.digest,),
+            verifier_manifest_digests=(manifest_digest,),
+            captured_at=decision_at,
+        )
         decision = DecisionPayloadV1.decide(
             authorization_envelope_digest=authorization.digest,
             contract_digest=BANK_CONTRACT_DIGEST,
-            snapshot_digest=snapshot.digest,
+            snapshot_digest=verification_snapshot.digest,
             clause_results=tuple(clauses),
             policy_digests=(policy.digest,),
-            verifier_manifest_digests=(BANK_VERIFIER_MANIFEST_DIGEST,),
+            verifier_manifest_digests=verification_snapshot.verifier_manifest_digests,
         )
-        return BankingEvaluation(decision=decision, snapshot=snapshot)
+        return BankingEvaluation(decision, snapshot, verification_snapshot)

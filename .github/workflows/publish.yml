@@ -40,10 +40,12 @@ jobs:
       - name: Build package
         run: python -m build
 
-      - name: Check artifacts
+      - name: Check artifacts and release version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python -m twine check dist/*
-          python scripts/check_package_artifacts.py dist/*
+          python scripts/check_package_artifacts.py --release-tag "$RELEASE_TAG" dist/*
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

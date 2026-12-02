@@ -16,6 +16,7 @@ from veridian.assurance import (
     DecisionPayloadV1,
     TelemetryAttributeValue,
     TelemetryStage,
+    VerificationSnapshotV1,
     export_telemetry_event,
 )
 from veridian.effects import (
@@ -34,6 +35,7 @@ _MANIFEST = "sha256:" + "7" * 64
 
 def _chain() -> tuple[
     DecisionPayloadV1,
+    VerificationSnapshotV1,
     ExecutionPermitV1,
     EffectEventV1,
     EffectReceiptV1,
@@ -69,10 +71,17 @@ def _chain() -> tuple[
         evidence_ids=("ev_private",),
         details={"customer_name": "Ada Secret"},
     )
+    snapshot = VerificationSnapshotV1(
+        authorization_envelope_digest=authorization.digest,
+        state_digest=authorization.state_digest,
+        evidence_ref_digests=(),
+        verifier_manifest_digests=(_MANIFEST,),
+        captured_at=authorization.not_before,
+    )
     decision = DecisionPayloadV1.decide(
         authorization_envelope_digest=authorization.digest,
         contract_digest=_CONTRACT,
-        snapshot_digest=_STATE,
+        snapshot_digest=snapshot.digest,
         clause_results=(clause,),
         policy_digests=(_POLICY,),
         verifier_manifest_digests=(_MANIFEST,),
@@ -80,6 +89,7 @@ def _chain() -> tuple[
     permit = ExecutionPermitV1.issue(
         authorization=authorization,
         decision=decision,
+        snapshot=snapshot,
         permit_id="permit_private_0123456789abcdef",
         nonce="permit-nonce-0123456789abcdef",
         idempotency_key="payment-private-PAY-9001",
